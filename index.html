@@ -6837,6 +6837,12 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         <button class="btn btn-danger" onclick="resetAutoLockPin()" style="background:#e67e22;">🔑 Reset PIN</button>
                     </div>
                 </div>
+                <div id="alBioRow" style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-color);">
+                    <label>🔐 Face ID / Fingerprint Unlock</label>
+                    <div id="alBioStatus" style="font-size:0.82rem;margin:4px 0 8px;color:var(--text-color-secondary);">Checking this device…</div>
+                    <button type="button" class="btn" id="alBioToggleBtn" onclick="alBioToggle()" style="width:100%;background:#16a34a;color:#fff;border:none;">Turn On</button>
+                    <small>Uses this device's Face ID, Touch ID, fingerprint or Windows Hello to unlock the app when you open it and after auto-lock. Your PIN still works as a backup. Set up separately on each device.</small>
+                </div>
             </div>
 
             <div class="modal-buttons" style="margin-top: 20px;">
@@ -12736,6 +12742,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     <div style="font-size:2.5rem;margin-bottom:10px;">🔒</div>
     <div style="font-size:1.1rem;font-weight:700;color:var(--text-color);margin-bottom:4px;" id="alTitle">Session Locked</div>
     <div style="font-size:0.82rem;color:var(--text-color-secondary);margin-bottom:20px;" id="alSubtitle">Enter your PIN to continue</div>
+    <button id="alBioBtn" type="button" onclick="alBioUnlock()" style="display:none;width:100%;padding:12px;margin-bottom:18px;border-radius:10px;border:none;background:#3498db;color:#fff;font-weight:700;font-size:0.95rem;cursor:pointer;">🔐 Unlock with Face ID / Fingerprint</button>
 
     <!-- PIN dots -->
     <div id="alDotsRow" style="display:flex;justify-content:center;gap:14px;margin-bottom:20px;">
@@ -12835,6 +12842,8 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     updateDots();
     var o = document.getElementById('alOverlay');
     if (o) o.style.display = 'flex';
+    try { sessionStorage.removeItem('al_unlocked'); } catch (_) {}
+    if (window._alOnLock) window._alOnLock(setting);
   }
   function unlock() {
     locked = false; setting = false; entry = ''; resetCode = null;
@@ -12842,6 +12851,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     updateDots();
     var o = document.getElementById('alOverlay');
     if (o) o.style.display = 'none';
+    try { sessionStorage.setItem('al_unlocked', '1'); } catch (_) {}
     resetTimer();
   }
   function resetTimer() {
@@ -12954,6 +12964,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   });
 
   window.alLockNow = lock;
+  window._alUnlock = unlock;
   window._alReset  = resetTimer;
   window._resetLockTimer = resetTimer;
   window.testAutoLock = function() { lock(); };
@@ -13035,6 +13046,173 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
       }, 200);
     };
   }
+})();
+</script>
+
+<!-- ── FACE ID / FINGERPRINT UNLOCK (WebAuthn, works with the auto-lock PIN screen) ── -->
+<script>
+(function () {
+  var CRED_KEY = 'al_bio_cred';
+  var busy = false, hiddenAt = 0;
+
+  function b64u(buf) {
+    var b = new Uint8Array(buf), s = '';
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function unb64u(str) {
+    str = str.replace(/-/g, '+').replace(/_/g, '/');
+    while (str.length % 4) str += '=';
+    var bin = atob(str), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function rand(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return a; }
+  function bioOn() { try { return !!localStorage.getItem(CRED_KEY); } catch (_) { return false; } }
+  function lockOn() { return localStorage.getItem('al_enabled') !== 'false'; }
+  function label() {
+    var ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'Face ID / Touch ID';
+    if (/Macintosh/.test(ua)) return 'Touch ID';
+    if (/Android/.test(ua)) return 'Fingerprint / Face';
+    if (/Windows/.test(ua)) return 'Windows Hello';
+    return 'Face ID / Fingerprint';
+  }
+  async function supported() {
+    try {
+      return !!(window.PublicKeyCredential && window.isSecureContext &&
+        await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+    } catch (_) { return false; }
+  }
+  function setErr(msg) { var e = document.getElementById('alError'); if (e) e.textContent = msg || ''; }
+
+  async function register() {
+    var name = "Khanh's Portfolio";
+    try {
+      var h = window.__getFirebaseHandles && window.__getFirebaseHandles();
+      var u = h && h.auth && h.auth.currentUser;
+      if (u) name = u.email || u.displayName || name;
+    } catch (_) {}
+    var cred = await navigator.credentials.create({ publicKey: {
+      challenge: rand(32),
+      rp: { name: "Khanh's Portfolio" },
+      user: { id: rand(16), name: name, displayName: name },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+      timeout: 60000,
+      attestation: 'none'
+    }});
+    if (!cred) throw new Error('No credential created');
+    localStorage.setItem(CRED_KEY, b64u(cred.rawId));
+  }
+
+  async function verify() {
+    var id = localStorage.getItem(CRED_KEY);
+    if (!id) throw new Error('Biometric unlock is not set up');
+    var challenge = rand(32);
+    var a = await navigator.credentials.get({ publicKey: {
+      challenge: challenge,
+      allowCredentials: [{ type: 'public-key', id: unb64u(id), transports: ['internal', 'hybrid'] }],
+      userVerification: 'required',
+      timeout: 60000
+    }});
+    if (!a || b64u(a.rawId) !== id) throw new Error('Unknown credential');
+    var cd = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON));
+    if (cd.type !== 'webauthn.get' || cd.challenge !== b64u(challenge) || cd.origin !== location.origin)
+      throw new Error('Verification failed');
+    var flags = new Uint8Array(a.response.authenticatorData)[32];
+    if (!(flags & 0x04)) throw new Error('Face / fingerprint was not verified');
+  }
+
+  window.alBioUnlock = async function () {
+    if (busy || !bioOn()) return;
+    busy = true; setErr('');
+    try {
+      await verify();
+      if (window._alUnlock) window._alUnlock();
+    } catch (e) {
+      if (e && e.name === 'NotAllowedError') setErr('Tap the button to use ' + label() + ', or enter your PIN.');
+      else if (e && e.name === 'InvalidStateError') setErr('Biometric key not found on this device. Use your PIN, then turn it on again in Settings.');
+      else setErr((e && e.message) || 'Could not verify. Use your PIN.');
+    } finally { busy = false; }
+  };
+
+  // Called by the auto-lock module every time the lock screen opens
+  window._alOnLock = function (settingPin) {
+    var b = document.getElementById('alBioBtn');
+    if (!b) return;
+    var show = bioOn() && !settingPin;
+    b.style.display = show ? 'block' : 'none';
+    b.textContent = '🔐 Unlock with ' + label();
+    var s = document.getElementById('alSubtitle');
+    if (show && s) s.textContent = 'Use ' + label() + ' or enter your PIN';
+  };
+
+  function lockAndPrompt() {
+    if (!window.alLockNow) return;
+    window.alLockNow();
+    if (bioOn()) setTimeout(window.alBioUnlock, 300);
+  }
+
+  // Settings toggle
+  async function refreshSettings() {
+    var st = document.getElementById('alBioStatus');
+    var btn = document.getElementById('alBioToggleBtn');
+    if (!st || !btn) return;
+    var ok = await supported();
+    if (bioOn()) {
+      st.textContent = '✅ On for this device (' + label() + ')';
+      btn.textContent = 'Turn Off'; btn.style.background = '#c0392b'; btn.disabled = false;
+    } else if (ok) {
+      st.textContent = 'Available on this device: ' + label();
+      btn.textContent = 'Turn On'; btn.style.background = '#16a34a'; btn.disabled = false;
+    } else {
+      st.textContent = 'Not available in this browser/device (needs Face ID, Touch ID, fingerprint or Windows Hello).';
+      btn.textContent = 'Not Available'; btn.style.background = '#7f8c8d'; btn.disabled = true;
+    }
+  }
+  window.alBioToggle = async function () {
+    if (bioOn()) {
+      if (confirm('Turn off ' + label() + ' unlock on this device?')) localStorage.removeItem(CRED_KEY);
+      return refreshSettings();
+    }
+    if (!(await supported())) { alert('This device or browser has no Face ID, Touch ID, fingerprint or Windows Hello.'); return refreshSettings(); }
+    try {
+      await register();
+      localStorage.setItem('al_enabled', 'true');
+      var cb = document.getElementById('autoLockEnabled'); if (cb) cb.checked = true;
+      if (window._resetLockTimer) window._resetLockTimer();
+      if (!localStorage.getItem('al_pin')) {
+        alert(label() + ' is on. Now choose a 4-digit backup PIN (used if biometrics fail).');
+        if (window.alLockNow) window.alLockNow();
+      } else {
+        alert(label() + ' unlock is on for this device.');
+      }
+    } catch (e) {
+      if (!e || e.name !== 'NotAllowedError') alert('Could not turn on ' + label() + ': ' + ((e && e.message) || e));
+    }
+    refreshSettings();
+  };
+
+  // Lock when the app is opened (new tab / app relaunch)
+  try {
+    if (bioOn() && lockOn() && sessionStorage.getItem('al_unlocked') !== '1') lockAndPrompt();
+  } catch (_) {}
+
+  // Lock again when returning from the background after the auto-lock time (timers pause on phones)
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    if (!hiddenAt || !lockOn()) return;
+    var limit = parseFloat(localStorage.getItem('al_timeout_secs') || 300) * 1000;
+    var away = Date.now() - hiddenAt; hiddenAt = 0;
+    var o = document.getElementById('alOverlay');
+    var isLocked = o && o.style.display !== 'none';
+    if (away >= limit && !isLocked) lockAndPrompt();
+    else if (isLocked && bioOn()) setTimeout(window.alBioUnlock, 300);
+  });
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refreshSettings);
+  else refreshSettings();
 })();
 </script>
 
