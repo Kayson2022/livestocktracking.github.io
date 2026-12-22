@@ -5731,7 +5731,6 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         const EMAILJS_SERVICE_ID  = 'service_9jnoib6';
         const EMAILJS_TEMPLATE_ID = 'template_wbsgl1q';
         const EMAILJS_PUBLIC_KEY  = 'I15gJm9MKxGRBd9CQ';
-        const BACKUP_EMAIL        = 'khanhjunkemails@gmail.com';
         const BACKUP_INTERVAL_MS  = 24 * 60 * 60 * 1000; // Every 24 hours
         const BACKUP_STORAGE_KEY  = 'lastAutoBackupTime';
 
@@ -6843,6 +6842,13 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     <button type="button" class="btn" id="alBioToggleBtn" onclick="alBioToggle()" style="width:100%;background:#16a34a;color:#fff;border:none;">Turn On</button>
                     <small>Uses this device's Face ID, Touch ID, fingerprint or Windows Hello to unlock the app when you open it and after auto-lock. Your PIN still works as a backup. Set up separately on each device.</small>
                 </div>
+            </div>
+
+            <div class="form-group" style="margin-top:14px;">
+                <label for="kResetEmailInput">Email for PIN reset</label>
+                <input type="email" id="kResetEmailInput" autocomplete="email" placeholder="you@example.com">
+                <small id="kResetEmailMsg" role="status">Saved in your account, not in the app code.</small>
+                <button type="button" class="btn" id="kResetEmailTest" style="width:100%;margin-top:8px;">Save and send a test email</button>
             </div>
 
             <div class="modal-buttons" style="margin-top: 20px;">
@@ -12800,7 +12806,6 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   var EJS_SVC  = 'service_9jnoib6';
   var EJS_TPL  = 'template_wbsgl1q';
   var EJS_KEY  = 'I15gJm9MKxGRBd9CQ';
-  var RESET_TO = 'khanhjunkemails@gmail.com';
 
   function getTimeoutMs() {
     return parseFloat(localStorage.getItem(TIMEOUT_KEY) || DEFAULT_SECS) * 1000;
@@ -12887,6 +12892,12 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     showKeypad(false);
     if (t) t.textContent = 'PIN Reset';
     if (s) s.textContent = 'Check your email for the code';
+    var RESET_TO = window.kResetEmail ? window.kResetEmail() : '';
+    if (!RESET_TO) {   // never send a code nowhere
+      if (msg) msg.textContent = 'No reset email is saved on this device yet. Open the app online once, then try again.';
+      resetCode = null;
+      return;
+    }
     resetCode = String(Math.floor(100000 + Math.random() * 900000));
     try {
       if (typeof emailjs === 'undefined') throw new Error('EmailJS not loaded');
@@ -12902,7 +12913,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
         backup_date:  new Date().toLocaleString(),
         backup_json:  '🔐 Your PIN reset code is:\n\n  ' + resetCode + '\n\nEnter this code in the app to set a new PIN.\nExpires in 10 minutes.'
       }).then(function() {
-        if (msg) msg.textContent = 'Code sent to ' + RESET_TO + '. Enter it below:';
+        if (msg) msg.textContent = 'Code sent to ' + RESET_TO.replace(/^(.{2}).*@/, '$1***@') + '. Enter it below:';
       }, function(err) {
         if (msg) msg.textContent = '⚠️ Email failed. Try again.';
         resetCode = null;
@@ -15619,6 +15630,67 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
 <!-- build: one device at a time + no refresh in hidden tabs + batch quotes (25/request) + 30-min refresh when closed - 2026-10-28 -->
 <!-- Dark-mode contrast + arrow fixes (2026-11-13). To undo: delete the next line. -->
 <link rel="stylesheet" href="dark-mode-fix.css">
+<script id="k-reset-email">
+/* 2026-12-22: the PIN-reset address is kept in the account (users/{uid}.prefs.resetEmail), with a copy on this
+   device for the lock screen. It used to be written in this public file. */
+(function () {
+  var KEY = 'k401ResetEmail';
+  function H() { return (typeof window.__getFirebaseHandles === 'function' && window.__getFirebaseHandles()) || {}; }
+  function uidOf(h) { return h.userId || (h.auth && h.auth.currentUser && h.auth.currentUser.uid); }
+  window.kResetEmail = function () {
+    var e = '';
+    try { e = localStorage.getItem(KEY) || ''; } catch (_) {}
+    if (!e) { try { e = (JSON.parse(localStorage.getItem('kProfile') || '{}') || {}).backupEmail || ''; } catch (_) {} }   // set in the stocks app on this device
+    if (!e) { try { e = H().auth.currentUser.email || ''; } catch (_) {} }
+    return String(e).trim();
+  };
+  window.kSetResetEmail = async function (v) {
+    v = String(v || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return false;
+    try { localStorage.setItem(KEY, v); } catch (_) {}
+    var h = H(), u = uidOf(h);
+    if (h.db && u) await h.setDoc(h.doc(h.db, 'users', u), { prefs: { resetEmail: v } }, { merge: true });
+    return true;
+  };
+  function setup() {
+    var inp = document.getElementById('kResetEmailInput'), msg = document.getElementById('kResetEmailMsg'), test = document.getElementById('kResetEmailTest');
+    if (!inp) return;
+    var say = function (t) { msg.textContent = t; };
+    var fill = function () { if (document.activeElement !== inp) inp.value = window.kResetEmail(); };
+    async function save() {
+      if (inp.value.trim() === window.kResetEmail()) return true;
+      try { if (!(await window.kSetResetEmail(inp.value))) { say('Enter a full email address.'); return false; } say('Saved.'); }
+      catch (e) { console.warn('[Reset email]', e); say('Saved on this device only.'); }
+      return true;
+    }
+    var open0 = window.openSettingsModal, save0 = window.saveSettings;
+    if (open0) window.openSettingsModal = function () { var r = open0.apply(this, arguments); fill(); return r; };
+    if (save0) window.saveSettings = function () { save(); return save0.apply(this, arguments); };
+    test.onclick = async function () {
+      if (!(await save())) return;
+      var to = window.kResetEmail();
+      if (!to || typeof emailjs === 'undefined') { say('Email is not available right now.'); return; }
+      test.disabled = true; say('Sending…');
+      try {
+        emailjs.init('I15gJm9MKxGRBd9CQ');
+        await emailjs.send('service_9jnoib6', 'template_wbsgl1q', { to_email: to, email: to, name: '401k App', title: '401k App: test email', subject: '401k App: test email', message: 'PIN reset codes will arrive here.', record_count: 'TEST', backup_date: new Date().toLocaleString(), backup_json: 'This is a test. No portfolio data is included.' });
+        say('Sent to ' + to + '. Check that inbox.');
+      } catch (e) { console.warn('[Reset email]', e); say('Could not send. Try again later.'); }
+      test.disabled = false;
+    };
+    // bring the account's address to this device
+    var n = 0, t = setInterval(async function () {
+      var h = H(), u = uidOf(h);
+      if (++n > 120) return clearInterval(t);
+      if (!h.db || !u || !h.getDoc) return;
+      clearInterval(t);
+      try { var s = await h.getDoc(h.doc(h.db, 'users', u)), v = s.exists() && s.data().prefs && s.data().prefs.resetEmail; if (v) localStorage.setItem(KEY, v); } catch (e) { console.warn('[Reset email]', e); }
+      fill();
+    }, 1000);
+  }
+  if (document.readyState === 'complete') setup(); else window.addEventListener('load', setup);
+})();
+</script>
 </body>
 </html>
 
