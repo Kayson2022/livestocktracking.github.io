@@ -685,6 +685,18 @@
         }
 </style>
   <!-- EmailJS for auto backup -->
+<script>
+/* IRS limits, one row per year (irs.gov: Notice 2025-67 / 2026-66 for plans, HSA and gift-tax revenue procedures).
+   Each fall: add the new year's row. After the last row, the latest known year is used. */
+window.kIrs = function (year) {
+  var T = {
+    2026: { k401: 24500, cu: 8000, scu: 11250, ira: 7500, iraCu: 1100, gift: 19000, hsa: 4400, hsaFam: 8750, rothS: '$153K-$168K', rothM: '$242K-$252K' },
+    2027: { k401: 25500, cu: 8500, scu: 11750, ira: 7500, iraCu: 1100, gift: 20000, hsa: 4500, hsaFam: 9000, rothS: '$158K-$173K', rothM: '$250K-$260K' }
+  };
+  var y = Math.min(2027, Math.max(2026, year || new Date().getFullYear()));
+  return Object.assign({ year: y }, T[y]);
+};
+</script>
   <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
 
 <style>
@@ -1789,6 +1801,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 } else if (cachedInfo.manualPrice != null && cachedInfo.manualPrice >= 0) {
                     h.currentPrice = cachedInfo.manualPrice;
                     h.previousClosePrice = cachedInfo.manualPreviousClosePrice || null; 
+                    if ((h.accountType === '401(k)' || h.accountType === '529 College Saving') && window.k401Estimate) { try { window.k401Estimate(h, cachedInfo); } catch (e) { console.warn('[Estimate]', e); } }
                 } else if (cachedInfo.currentPrice && cachedInfo.currentPrice > 0) {
                     h.currentPrice = cachedInfo.currentPrice;
                     h.previousClosePrice = cachedInfo.previousClosePrice || null;
@@ -2282,18 +2295,12 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         }
 
         function getIrsLimits() {
-            // 2026 IRS Contribution Limits (verified from IRS.gov)
-            // 401(k) standard:               $24,500
-            // Catch-up age 50-59 / 64+:      $8,000  → total $32,500
-            // Super catch-up age 60-63:       $11,250 → total $35,750
-            // Roth IRA standard:              $7,000
-            // Roth IRA catch-up (50+):        $1,000  → total $8,000
-            // 529 annual gift tax exclusion:  $19,000
+            // Numbers come from window.kIrs(): one table, one row per year, switches by itself on January 1
+            const y = window.kIrs(), f = n => '$' + n.toLocaleString('en-US');
             const bracket = localStorage.getItem('userAgeBracket') || 'under50';
-            // IRS 2026: $24,500 base + $8,000 catch-up (age 50+) or $11,250 super catch-up (age 60-63, SECURE 2.0)
-            if (bracket === '60to63') return { ira: 8000, k401: 35750, k529: 19000, label: 'Age 60-63 (super catch-up +$11,250)' };
-            if (bracket === '50to59') return { ira: 8000, k401: 32500, k529: 19000, label: 'Age 50-59 or 64+ (catch-up +$8,000)' };
-            return { ira: 7000, k401: 24500, k529: 19000, label: 'Under 50' };
+            if (bracket === '60to63') return { ira: y.ira + y.iraCu, k401: y.k401 + y.scu, k529: y.gift, label: `Age 60-63 (super catch-up +${f(y.scu)})` };
+            if (bracket === '50to59') return { ira: y.ira + y.iraCu, k401: y.k401 + y.cu, k529: y.gift, label: `Age 50-59 or 64+ (catch-up +${f(y.cu)})` };
+            return { ira: y.ira, k401: y.k401, k529: y.gift, label: 'Under 50' };
         }
 
         function saveSettings() {
@@ -2408,6 +2415,15 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             return et.getDay() >= 1 && et.getDay() <= 5 && (et.getHours() * 60 + et.getMinutes()) >= 570;
         }
         window.fundNavIsStale = fundNavIsStale;
+        window._k401 = Object.assign(window._k401 || {}, { YAHOO_PROXY, currentSessionKey, previousSessionKey, isMutualFundHolding, formatCurrency });
+        /* About 6 AM ET Yahoo starts a new day for funds and reports a change of 0 while stocks still show the
+           last session until 9:30. Keep each fund's own last-session move until the market opens. */
+        function keepFundChange(sym) {
+            const c = priceCache[sym]; if (!c || !c.navSession || !(c.currentPrice > 0) || !(c.previousClosePrice > 0)) return;
+            const ch = c.currentPrice - c.previousClosePrice;
+            if (Math.abs(ch) >= 0.0001) { c.navChg = ch; c.navChgSession = c.navSession; return; }
+            if (c.navChgSession === c.navSession && c.navSession === currentSessionKey()) c.previousClosePrice = c.currentPrice - c.navChg;
+        }
         // Console check: navCheck() → one row per fund-like holding, shows why it is / isn't counted today
         window.navCheck = function () {
             const rows = calculateHoldingsAndCash()
@@ -2732,7 +2748,6 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             document.getElementById('refreshStatusBox').style.display = 'block'; 
             document.getElementById('nextUpdateTimer').style.display = 'none'; 
             clearTimeout(hideBannerTimeoutId); 
-            document.getElementById('refreshMessageCard').style.display = 'flex'; 
 
             // --- Wrap core logic in try...finally ---
             try {
@@ -2781,7 +2796,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         }
                         priceCache[holding.symbol].quoteTime = priceData.quoteTime ?? null;
                         if (priceData.quoteType) priceCache[holding.symbol].quoteType = priceData.quoteType;
-                        if (isMutualFundHolding(holding)) recordFundNav(holding.symbol);
+                        if (isMutualFundHolding(holding)) { recordFundNav(holding.symbol); keepFundChange(holding.symbol); }
                         priceCache[holding.symbol].lastFetchTimestamp = Date.now();
 
                         const finalPc  = priceCache[holding.symbol].previousClosePrice;
@@ -2792,7 +2807,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
                         console.log(`[Stats] ${holding.symbol}: cur=$${finalCur} prev=$${finalPc} pct=${todayPct?.toFixed(2)}%`);
 
-                        if (todayDelta > 0.005) {
+                        if (fundNavIsStale(holding)) {
+                            (refreshStats.waiting = refreshStats.waiting || []).push(holding.symbol);
+                        } else if (todayDelta > 0.005) {
                             refreshStats.gained++;
                             refreshStats.gainers.push({ symbol: holding.symbol, pct: todayPct });
                         } else if (todayDelta < -0.005) {
@@ -2926,6 +2943,11 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         }
 
 
+        window.kOpenScan = function () {
+            const c = document.getElementById('refreshMessageCard'), b = document.getElementById('refreshStatusBox');
+            if (!c || !c.querySelector('[aria-label="Close"]')) { showConfirmationModal('The market scan is ready after the first price refresh.', null); return; }
+            b.style.display = 'block'; c.style.display = 'flex';
+        };
         // Close the market-scan card (top ✕, bottom Close, tap outside, or Esc)
         window.closeScanCard = function () {
             var c = document.getElementById('refreshMessageCard');
@@ -2949,32 +2971,14 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const timer = document.getElementById('nextUpdateTimer');
             clearTimeout(hideBannerTimeoutId);
             box.style.display = 'block';
-            card.style.display = 'flex';
+            if (status === 'progress') {   // shown next to Refresh Now instead of floating over the page
+                timer.style.display = 'block';
+                timer.textContent = `Refreshing ${Math.min(current, total)}/${total}…`;
+                return;
+            }
+            const scanWasOpen = card.style.display !== 'none' && !!card.querySelector('[aria-label="Close"]');
 
-            if (status === 'progress') {
-                card.style.cssText = `
-                    background: rgba(15,15,25,0.92);
-                    backdrop-filter: blur(12px);
-                    border: 1px solid rgba(255,255,255,0.1);
-                    border-radius: 16px;
-                    color: rgba(255,255,255,0.85);
-                    font-size: 0.88em;
-                    font-weight: 500;
-                    padding: 12px 20px;
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                    white-space: nowrap;
-                    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
-                `;
-                timer.style.display = 'none';
-                card.innerHTML = `
-                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#60a5fa;box-shadow:0 0 8px #60a5fa;animation:pulse 1s infinite;"></span>
-                    <span>Refreshing <strong style="color:#fff;">${symbol || '...'}</strong></span>
-                    <span style="opacity:0.5;">${current}/${total}</span>
-                    <style>@keyframes pulse{0%,100%{opacity:1;}50%{opacity:0.3;}}</style>
-                `;
-            } else if (status === 'completed') {
+            if (status === 'completed') {
                 const totalRefreshed = total - failed;
                 const fmt = p => p != null ? (p >= 0 ? '+' : '') + p.toFixed(2) + '%' : '—';
                 const now = new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
@@ -3106,6 +3110,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
                         ${gained===0&&lost===0 ? `<div style="font-size:0.85em;color:rgba(255,255,255,0.4);padding:8px 0;">No price movement vs previous close.</div>` : ''}
                         ${flatLine}${failLine}
+                        ${(refreshStats.waiting || []).length ? `<div style="margin-top:6px;font-size:0.75em;color:rgba(255,255,255,0.6);">Waiting for tonight's price: ${refreshStats.waiting.join(', ')}</div>` : ''}
 
                         <!-- Close (bottom) — no need to scroll back up -->
                         <button onclick="window.closeScanCard()" style="
@@ -3120,8 +3125,10 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 `;
 
                 clearTimeout(hideBannerTimeoutId);
-            // Auto-close the Market Scan result card after 20 seconds.
-            hideBannerTimeoutId = setTimeout(() => { if (window.closeScanCard) window.closeScanCard(); }, 20000);
+                card.style.display = scanWasOpen ? 'flex' : 'none';
+                const scanBtn = document.getElementById('kScanBtn');
+                if (scanBtn) { scanBtn.hidden = false; scanBtn.textContent = `Market scan ▲${gained} ▼${lost}`; }
+
                 window._isAutoRefreshOn = isAutoRefreshEnabled;
                 if (isAutoRefreshEnabled && timer) timer.style.display = 'block';
             }
@@ -4060,7 +4067,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     if (isRetirementOr529) {
                         const manualTimestamp = cachedInfo.manualPriceEntryTimestamp || 0;
                         const twentyFourHoursAgo = Date.now() - (24 * 60 * 60 * 1000);
-                        if (manualTimestamp < twentyFourHoursAgo) canIncludeDailyGL = false;
+                        if (manualTimestamp < twentyFourHoursAgo && !h.estimated) canIncludeDailyGL = false;
                     }
                     const navPending = fundNavIsStale(h);   // fund still on yesterday's NAV → 0 today, not a "missing" symbol
                     if (navPending) canIncludeDailyGL = false;
@@ -4113,17 +4120,17 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         }
 
         function updateStats(stats) {
-            document.getElementById('totalValue').textContent = formatCurrency(stats.totalValue);
-            document.getElementById('totalInvested').textContent = formatCurrency(stats.totalCostBasis);
-            document.getElementById('totalCashValue').textContent = formatCurrency(stats.totalCashValue);
+            document.getElementById('totalValue').textContent = formatWhole(stats.totalValue);
+            document.getElementById('totalInvested').textContent = formatWhole(stats.totalCostBasis);
+            document.getElementById('totalCashValue').textContent = formatWhole(stats.totalCashValue);
             const unrealizedEl = document.getElementById('unrealizedGainLoss');
-            unrealizedEl.textContent = formatCurrency(stats.totalUnrealizedGainLoss);
+            unrealizedEl.textContent = formatWhole(stats.totalUnrealizedGainLoss);
             unrealizedEl.className = 'stat-value ' + (stats.totalUnrealizedGainLoss >= 0 ? 'positive' : 'negative');
             const realizedEl = document.getElementById('realizedGainLoss');
-            realizedEl.textContent = formatCurrency(totalRealizedGainLoss);
+            realizedEl.textContent = formatWhole(totalRealizedGainLoss);
             realizedEl.className = 'stat-value ' + (totalRealizedGainLoss >= 0 ? 'positive' : 'negative');
             const todayEl = document.getElementById('todayPortfolioGainLoss');
-            todayEl.textContent = formatCurrency(stats.totalDailyGainLoss);
+            todayEl.textContent = formatWhole(stats.totalDailyGainLoss);
             todayEl.className = 'stat-value ' + (stats.totalDailyGainLoss >= 0 ? 'positive' : 'negative');
             // Update source label
             const glSrc = document.getElementById('glSourceLabel');
@@ -4131,7 +4138,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 const mode = localStorage.getItem('portfolioPriceMode') || 'realtime';
                 glSrc.textContent = mode === 'delayed' ? 'price: Yahoo · G/L: Finnhub' : 'Finnhub real-time';
             }
-            document.getElementById('estimatedAnnualIncome').textContent = formatCurrency(stats.estimatedAnnualIncome);
+            document.getElementById('estimatedAnnualIncome').textContent = formatWhole(stats.estimatedAnnualIncome);
             document.getElementById('portfolioYieldOnCost').textContent = formatPercentage(stats.portfolioYieldOnCost);
             
             // --- NEW: Volatility Stat ---
@@ -4162,10 +4169,10 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             }
             // --- END NEW: Volatility Stat ---
 
-            document.getElementById('bestPerformerValue').textContent = formatCurrency(stats.bestPerformer.gain);
+            document.getElementById('bestPerformerValue').textContent = formatWhole(stats.bestPerformer.gain);
             document.getElementById('bestPerformerSymbol').textContent = stats.bestPerformer.symbol;
             document.getElementById('bestPerformerValue').className = 'stat-value ' + (stats.bestPerformer.gain >= 0 ? 'positive' : 'negative');
-            document.getElementById('worstPerformerValue').textContent = formatCurrency(stats.worstPerformer.gain);
+            document.getElementById('worstPerformerValue').textContent = formatWhole(stats.worstPerformer.gain);
             document.getElementById('worstPerformerSymbol').textContent = stats.worstPerformer.symbol;
             document.getElementById('worstPerformerValue').className = 'stat-value ' + (stats.worstPerformer.gain >= 0 ? 'positive' : 'negative');
         }
@@ -4269,7 +4276,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 if (isRetirementOr529) {
                     const manualTimestamp = cachedInfo.manualPriceEntryTimestamp || 0;
                     const twentyFourHoursAgo = Date.now() - (24 * 60 * 60 * 1000);
-                    if (manualTimestamp < twentyFourHoursAgo) {
+                    if (manualTimestamp < twentyFourHoursAgo && !h.estimated) {
                         canIncludeDailyGL = false;
                     }
                 }
@@ -4339,7 +4346,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 if (_typeCounts.Cash.size)         _bits.push('cash');
                 const _adjHtml = typeof window.k401AdjLine === 'function'
                     ? window.k401AdjLine(groupName, totalGroupInvestedCostBasis, investedValue, 'group') : '';
-                const _breakdownHtml = _adjHtml + (_bits.length
+                const _estNote = window.k401EstNote ? window.k401EstNote(holdings) : '';
+                const _breakdownHtml = _adjHtml + (_estNote ? `<div class="group-stat-item" style="flex-basis:100%;margin-top:4px;"><span class="kx-est">${_estNote}</span></div>` : '') + (_bits.length
                     ? `<div class="group-stat-item" style="flex-basis:100%;margin-top:4px;">
                          <div class="detail-value" style="font-size:0.78rem;font-weight:600;color:var(--text-color-secondary,#8b95a5);letter-spacing:0.2px;">
                            📦 ${_bits.join(' · ')}
@@ -4354,14 +4362,14 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         50%      { opacity:0.6; transform:translateY(${totalGroupDailyGainLoss >= 0 ? '-' : ''}2px); }
                       }
                     </style>
-                    <div class="group-stat-item"><div class="detail-label">Value</div><div class="detail-value">${formatCurrency(totalGroupValue)}</div></div>
-                    <div class="group-stat-item"><div class="detail-label">Cost Basis</div><div class="detail-value">${formatCurrency(totalGroupInvestedCostBasis)}</div></div>
-                    <div class="group-stat-item"><div class="detail-label">G/L</div><div class="detail-value ${totalGroupGainLoss >= 0 ? 'positive' : 'negative'}">${formatCurrency(totalGroupGainLoss)}</div></div>
+                    <div class="group-stat-item"><div class="detail-label">Value</div><div class="detail-value">${formatWhole(totalGroupValue)}</div></div>
+                    <div class="group-stat-item"><div class="detail-label">Cost Basis</div><div class="detail-value">${formatWhole(totalGroupInvestedCostBasis)}</div></div>
+                    <div class="group-stat-item"><div class="detail-label">G/L</div><div class="detail-value ${totalGroupGainLoss >= 0 ? 'positive' : 'negative'}">${formatWhole(totalGroupGainLoss)}</div></div>
                     <div class="group-stat-item"><div class="detail-label">G/L %</div><div class="detail-value ${totalGroupGainLoss >= 0 ? 'positive' : 'negative'}">${formatPercentage(totalGroupReturnPercentage)}</div></div>
                     <div class="group-stat-item">
                         <div class="detail-label">Today</div>
                         <div class="detail-value ${totalGroupDailyGainLoss >= 0 ? 'positive' : 'negative'}" style="display:flex;align-items:center;">
-                            ${formatCurrency(totalGroupDailyGainLoss)}${todayArrow}
+                            ${formatWhole(totalGroupDailyGainLoss)}${todayArrow}
                         </div>
                     </div>
                     ${_breakdownHtml}
@@ -4443,7 +4451,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             if (isRetirementOr529) {
                 const manualTimestamp = cachedInfo.manualPriceEntryTimestamp || 0;
                 const twentyFourHoursAgo = Date.now() - (24 * 60 * 60 * 1000);
-                if (manualTimestamp < twentyFourHoursAgo) {
+                if (manualTimestamp < twentyFourHoursAgo && !h.estimated) {
                     canIncludeDailyGL = false;
                 }
             }
@@ -4483,7 +4491,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 detailsHtml = `
                     <div class="detail-item"><div class="detail-label">Shares</div><div class="detail-value">${(Number(h.totalShares) || 0).toLocaleString(undefined, { maximumFractionDigits: 4 })}</div></div>
                     <div class="detail-item"><div class="detail-label">Avg. Cost</div><div class="detail-value">${formatCurrency(h.averagePurchasePrice)}</div></div>
-                    <div class="detail-item"><div class="detail-label">Current Price</div><div class="detail-value">${hasLivePrice ? formatCurrency(h.currentPrice) : '...'}</div></div>
+                    <div class="detail-item"><div class="detail-label">Current Price${h.estimated ? ' (est.)' : ''}</div><div class="detail-value">${hasLivePrice ? formatCurrency(h.currentPrice) : '...'}</div></div>
                     <div class="detail-item"><div class="detail-label">Cost Basis</div><div class="detail-value">${formatCurrency(h.totalCost)}</div></div>
                     <div class="detail-item"><div class="detail-label">Market Value</div><div class="detail-value">${hasLivePrice ? formatCurrency(currentValue) : '...'}</div></div>
                     ${(function(){
@@ -4593,7 +4601,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             if (isRetirementOr529) {
                 const manualTimestamp = cachedInfo.manualPriceEntryTimestamp || 0;
                 const twentyFourHoursAgo = Date.now() - (24 * 60 * 60 * 1000);
-                if (manualTimestamp < twentyFourHoursAgo) {
+                if (manualTimestamp < twentyFourHoursAgo && !holdings[0].estimated) {
                     canIncludeDailyGL = false;
                 }
             }
@@ -4966,7 +4974,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const manualPriceSet = !isNaN(newManualPrice) && newManualPrice >= 0;
             const manualPCSet = !isNaN(newManualPC) && newManualPC >= 0;
 
-            if (manualPriceSet || manualPCSet) {
+            // changing only the shares must not make an old price look new
+            const oldP = priceCache[symbol], samePrice = oldP.manualPriceEntryTimestamp && (manualPriceSet ? newManualPrice : null) === (oldP.manualPrice ?? null) && (manualPCSet ? newManualPC : null) === (oldP.manualPreviousClosePrice ?? null);
+            if ((manualPriceSet || manualPCSet) && !samePrice) {
                 priceCache[symbol].manualPriceEntryTimestamp = Date.now();
             }
 
@@ -5093,6 +5103,13 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             } catch(e) {
                 return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
             }
+        }
+        // whole dollars, for totals
+        function formatWhole(amount) {
+            if (typeof amount !== 'number' || !isFinite(amount)) return formatCurrency(amount);
+            const v = Math.round(amount * (window._fxRate || 1)) || 0;
+            try { return new Intl.NumberFormat(window._fxLocale || 'en-US', { style: 'currency', currency: window._fxCode || 'USD', maximumFractionDigits: 0 }).format(v); }
+            catch (e) { return formatCurrency(amount); }
         }
         function formatPercentage(value) {
             if (typeof value !== 'number') { return '0.00%'; }
@@ -5518,7 +5535,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     priceCache[holding.symbol].previousClosePrice = priceData.previousClosePrice;
                     priceCache[holding.symbol].quoteTime = priceData.quoteTime ?? null;
                     if (priceData.quoteType) priceCache[holding.symbol].quoteType = priceData.quoteType;
-                    if (isMutualFundHolding(holding)) recordFundNav(holding.symbol);
+                    if (isMutualFundHolding(holding)) { recordFundNav(holding.symbol); keepFundChange(holding.symbol); }
                     priceCache[holding.symbol].lastFetchTimestamp = Date.now();
 
                     // Use previousClosePrice vs currentPrice for gain/loss —
@@ -5528,7 +5545,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     const todayDelta2 = (pc2 && pc2 > 0) ? (cur2 - pc2) : 0;
                     const todayPct2   = (pc2 && pc2 > 0) ? ((cur2 - pc2) / pc2 * 100) : null;
 
-                    if (todayDelta2 > 0.005) { refreshStats.gained++; refreshStats.gainers.push({ symbol: holding.symbol, pct: todayPct2 }); }
+                    if (fundNavIsStale(holding)) { (refreshStats.waiting = refreshStats.waiting || []).push(holding.symbol); }
+                    else if (todayDelta2 > 0.005) { refreshStats.gained++; refreshStats.gainers.push({ symbol: holding.symbol, pct: todayPct2 }); }
                     else if (todayDelta2 < -0.005) { refreshStats.lost++; refreshStats.losers.push({ symbol: holding.symbol, pct: todayPct2 }); }
                     else { refreshStats.flat++; }
                 } else {
@@ -6018,14 +6036,18 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
             holdings.forEach(h => {
                 const acct = h.accountType || 'Unknown';
-                if (!accounts[acct]) accounts[acct] = { value: 0, cost: 0, count: 0 };
+                if (!accounts[acct]) accounts[acct] = { value: 0, cost: 0, invested: 0, symbols: new Set(), cash: false, list: [] };
                 // For 401k/529, no live price is fetched — use avg cost as proxy for current value
                 const effectivePrice = h.currentPrice || h.averagePurchasePrice || 0;
                 const val  = h.totalShares * effectivePrice;
                 const cost = h.totalCost || 0;
                 accounts[acct].value += val;
-                accounts[acct].cost  += cost;
-                accounts[acct].count++;
+                accounts[acct].list.push(h);
+                // cost and gain leave cash out, like the table below; a symbol held at two brokers counts once
+                if (isCashEquivalentType(h.type)) { accounts[acct].cash = true; return; }
+                accounts[acct].cost     += cost;
+                accounts[acct].invested += val;
+                accounts[acct].symbols.add(h.symbol);
             });
 
             const totalValue = Object.values(accounts).reduce((s, a) => s + a.value, 0);
@@ -6040,7 +6062,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             grid.innerHTML = Object.entries(accounts)
                 .sort((a, b) => b[1].value - a[1].value)
                 .map(([name, data]) => {
-                    const gl     = data.value - data.cost;
+                    const gl     = data.invested - data.cost;
                     const glPct  = data.cost > 0 ? (gl / data.cost) * 100 : 0;
                     const pct    = totalValue > 0 ? (data.value / totalValue) * 100 : 0;
                     const color  = acctColors[name] || '#95a5a6';
@@ -6052,10 +6074,11 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                             <div style="font-weight:700;font-size:0.9rem;">${name}</div>
                             <div style="font-size:0.75rem;font-weight:700;background:${color}20;color:${color};padding:2px 8px;border-radius:999px;">${pct.toFixed(1)}%</div>
                         </div>
-                        <div class="pv" style="font-size:1.3rem;font-weight:800;margin-bottom:4px;">${formatCurrency(data.value)}</div>
-                        <div style="font-size:0.8rem;color:var(--text-color-secondary);margin-bottom:8px;">${data.count} holding${data.count !== 1 ? 's' : ''} · Cost: <span class="pv">${formatCurrency(data.cost)}</span></div>
-                        <div class="pv" style="font-size:0.85rem;font-weight:700;color:var(--${glCls === 'positive' ? 'positive' : 'negative'}-color);">${glSign}${formatCurrency(gl)} (${glSign}${glPct.toFixed(2)}%)</div>
-                        ${typeof window.k401AdjLine === 'function' ? window.k401AdjLine(name, data.cost, data.value, 'card') : ''}
+                        <div class="pv" style="font-size:1.3rem;font-weight:800;margin-bottom:4px;">${formatWhole(data.value)}</div>
+                        <div style="font-size:0.8rem;color:var(--text-color-secondary);margin-bottom:8px;">${data.symbols.size} holding${data.symbols.size !== 1 ? 's' : ''}${data.cash ? ' + cash' : ''} · Cost: <span class="pv">${formatWhole(data.cost)}</span></div>
+                        <div class="pv" style="font-size:0.85rem;font-weight:700;color:var(--${glCls === 'positive' ? 'positive' : 'negative'}-color);">${glSign}${formatWhole(gl)} (${glSign}${glPct.toFixed(2)}%)</div>
+                        ${window.k401EstNote && window.k401EstNote(data.list) ? `<div class="kx-est">${window.k401EstNote(data.list)}</div>` : ''}
+                        ${typeof window.k401AdjLine === 'function' ? window.k401AdjLine(name, data.cost, data.invested, 'card') : ''}
                         <div style="margin-top:10px;background:var(--bg-secondary,#f0f2f5);border-radius:999px;height:4px;overflow:hidden;">
                             <div style="height:100%;width:${pct}%;background:${color};border-radius:999px;transition:width 0.4s ease;"></div>
                         </div>
@@ -6079,7 +6102,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         const DEFAULT_K401_LIMIT = 23500;
         const DEFAULT_K529_LIMIT = 19000;
 
-        const CONTRIB_STORAGE_KEY = 'manualContributions2026';
+        // one entry per year, so last year's amounts don't carry into January
+        const CONTRIB_STORAGE_KEY = 'manualContributions' + new Date().getFullYear();
 
         function getManualContributions() {
             try {
@@ -6145,7 +6169,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     ? `<div style="margin-bottom:8px;">
                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                                <span style="font-size:0.78rem;color:var(--text-color-secondary);">Your ${year} contribution:</span>
-                               <span style="font-size:0.82rem;font-weight:700;color:var(--text-color-secondary);">Limit: ${formatCurrency(limit)}</span>
+                               <span style="font-size:0.82rem;font-weight:700;color:var(--text-color-secondary);">Limit: ${formatWhole(limit)}</span>
                            </div>
                            <input id="${inputId}" type="number" min="0" step="100"
                                class="pv-input"
@@ -6157,8 +6181,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                        </div>`
                     : `<div style="margin-bottom:8px;">
                            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:2px;">
-                               <div class="pv" style="font-size:1.2rem;font-weight:800;">${formatCurrency(contributed)}</div>
-                               <div style="font-size:0.82rem;color:var(--text-color-secondary);">of ${formatCurrency(limit)}</div>
+                               <div class="pv" style="font-size:1.2rem;font-weight:800;">${formatWhole(contributed)}</div>
+                               <div style="font-size:0.82rem;color:var(--text-color-secondary);">of ${formatWhole(limit)}</div>
                            </div>
                            <div style="font-size:0.7rem;color:var(--text-color-secondary);">📊 ${txnCount} BUY transaction${txnCount !== 1 ? 's' : ''} in ${year} (auto)</div>
                        </div>`;
@@ -6176,7 +6200,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     </div>
                     <div style="display:flex;justify-content:space-between;font-size:0.78rem;">
                         <span style="font-weight:700;color:${contributed > 0 ? color : 'var(--text-color-secondary)'};">${contributed > 0 ? pct.toFixed(1) + '% used' : isManual ? 'Enter amount above' : 'No ' + year + ' transactions'}</span>
-                        <span style="color:var(--text-color-secondary);">${contributed === 0 ? '' : overLimit ? '⚠️ Over IRS limit!' : '<span class="pv">' + formatCurrency(remaining) + '</span> remaining'}</span>
+                        <span style="color:var(--text-color-secondary);">${contributed === 0 ? '' : overLimit ? '⚠️ Over IRS limit!' : '<span class="pv">' + formatWhole(remaining) + '</span> remaining'}</span>
                     </div>
                 </div>`;
             });
@@ -6206,8 +6230,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
                     <!-- Total contributed -->
                     <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px;">
-                        <span class="pv" style="font-size:1.4rem;font-weight:800;color:#3498db;">${formatCurrency(totalContrib)}</span>
-                        <span style="font-size:0.78rem;color:var(--text-color-secondary);">of ${formatCurrency(totalLimit)} total limit</span>
+                        <span class="pv" style="font-size:1.4rem;font-weight:800;color:#3498db;">${formatWhole(totalContrib)}</span>
+                        <span style="font-size:0.78rem;color:var(--text-color-secondary);">of ${formatWhole(totalLimit)} total limit</span>
                     </div>
 
                     <!-- Overall progress bar -->
@@ -6225,7 +6249,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     <div style="background:${paceColor}15;border:1px solid ${paceColor}40;border-radius:8px;padding:10px;margin-bottom:10px;">
                         <div style="font-size:0.82rem;font-weight:700;color:${paceColor};">${paceLabel}</div>
                         <div style="font-size:0.72rem;color:var(--text-color-secondary);margin-top:3px;">
-                            ${totalRemain > 0 ? `Need <span class="pv">${formatCurrency(monthlyNeeded)}</span>/mo to max out by Dec 31` : '🎉 Limits maxed out!'}
+                            ${totalRemain > 0 ? `Need <span class="pv">${formatWhole(monthlyNeeded)}</span>/mo to max out by Dec 31` : '🎉 Limits maxed out!'}
                         </div>
                     </div>
 
@@ -6236,7 +6260,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                             <div style="font-size:0.65rem;color:var(--text-color-secondary);">days left in ${year}</div>
                         </div>
                         <div style="text-align:center;padding:6px;background:var(--bg-secondary,#f0f2f5);border-radius:8px;">
-                            <div class="pv" style="font-size:1rem;font-weight:800;color:var(--text-color);">${formatCurrency(totalRemain)}</div>
+                            <div class="pv" style="font-size:1rem;font-weight:800;color:var(--text-color);">${formatWhole(totalRemain)}</div>
                             <div style="font-size:0.65rem;color:var(--text-color-secondary);">remaining to max</div>
                         </div>
                     </div>
@@ -6845,6 +6869,13 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             </div>
 
             <div class="form-group" style="margin-top:14px;">
+                <label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="kEstOn" style="width:auto;"> Estimate 401(k) and 529 between price updates</label>
+                <small>Moves the last real price with the S&amp;P 500 or small/mid caps. Your saved prices don't change.</small>
+                <label for="kEst529" style="margin-top:8px;">529 follows</label>
+                <select id="kEst529"><option value="">Don't estimate the 529</option><option value="100">100% stocks</option><option value="80">80% stocks</option><option value="60">60% stocks</option><option value="40">40% stocks</option><option value="20">20% stocks</option></select>
+            </div>
+
+            <div class="form-group" style="margin-top:14px;">
                 <label for="kResetEmailInput">Email for PIN reset</label>
                 <input type="email" id="kResetEmailInput" autocomplete="email" placeholder="you@example.com">
                 <small id="kResetEmailMsg" role="status">Saved in your account, not in the app code.</small>
@@ -7088,6 +7119,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             </div>
             <button type="button" class="k-act" onclick="openPortfolioSnapshot()" title="Portfolio Snapshot">📊 Snapshot</button>
             <button type="button" class="k-act" onclick="openAlertsModal()" title="Price Alerts">🔔 Alerts</button>
+            <button type="button" class="k-act" id="kScanBtn" onclick="window.kOpenScan()" title="Today's gainers and losers" hidden>Market scan</button>
         </div>
         <div style="display:flex; align-items:center; column-gap:10px; row-gap:5px; margin: 0 0 12px; flex-wrap:wrap;">
             <span class="price-mode-label price-mode-label-above">Stock/ETF Price Source</span>
@@ -11343,7 +11375,7 @@ window.runTaxPlan = function() {
     { ok: stGain <= 0, label: 'Short-term gains', note: stGain > 0 ? fc2(stGain) + ' ST gains — ~' + fc(stGain*stRate) + ' tax at ' + (stRate*100).toFixed(0) + '%' : 'No short-term gains YTD' },
     { ok: ltGain <= 0, label: 'Long-term gains',  note: ltGain > 0 ? fc2(ltGain) + ' LT gains — ~' + fc(ltGain*ltRate) + ' tax at ' + (ltRate*100).toFixed(0) + '%' : 'No long-term gains YTD' },
     { ok: candidates.length === 0, label: 'Tax-loss harvesting', note: candidates.length > 0 ? candidates.length + ' position' + (candidates.length>1?'s':'')+' with harvestable losses — could save ~' + fc(harvestSaving) : 'No significant loss positions' },
-    { ok: true, label: '529 contributions', note: 'IRS 2026: $18,000/yr per beneficiary (or $90,000 via 5-yr averaging)' },
+    { ok: true, label: '529 contributions', note: 'IRS ' + window.kIrs().year + ': $' + window.kIrs().gift.toLocaleString('en-US') + '/yr per beneficiary (or $' + (window.kIrs().gift * 5).toLocaleString('en-US') + ' via 5-yr averaging)' },
     { ok: true, label: 'IRA contribution deadline', note: 'April 15, ' + (year+1) + ' for Traditional/Roth IRA' },
     { ok: true, label: 'Wash sale rule', note: 'Wait 30+ days before re-buying a harvested position' },
   ];
@@ -11414,11 +11446,12 @@ window.runPaycheckCalc = function() {
   const ageBracket = localStorage.getItem('userAgeBracket') || 'under50';
 
   // IRS 2026: $24,500 base + $8,000 catch-up (50+) or $11,250 super catch-up (60-63)
-  const BASE_LIMIT = 24500;
-  const catchUpAmt = ageBracket === '60to63' ? 11250 : ageBracket === '50to59' ? 8000 : 0;
+  const irsY = window.kIrs();
+  const BASE_LIMIT = irsY.k401;
+  const catchUpAmt = ageBracket === '60to63' ? irsY.scu : ageBracket === '50to59' ? irsY.cu : 0;
   const limit      = BASE_LIMIT + catchUpAmt;
-  const bracketLbl = ageBracket === '60to63' ? 'Age 60-63 (super catch-up +$11,250)'
-                   : ageBracket === '50to59' ? 'Age 50-59 or 64+ (catch-up +$8,000)'
+  const bracketLbl = ageBracket === '60to63' ? 'Age 60-63 (super catch-up +$' + irsY.scu.toLocaleString('en-US') + ')'
+                   : ageBracket === '50to59' ? 'Age 50-59 or 64+ (catch-up +$' + irsY.cu.toLocaleString('en-US') + ')'
                    : 'Under 50';
   const year = new Date().getFullYear();
   const fc  = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(n||0);
@@ -11464,7 +11497,7 @@ window.runPaycheckCalc = function() {
     bgC = 'rgba(52,152,219,0.07)'; bdC = 'rgba(52,152,219,0.25)';
   }
   if (salary > 150000 && rothPct > 0) {
-    rothMsg += ' Note: At $' + (salary/1000).toFixed(0) + 'K income verify Roth IRA eligibility ($150K-$165K single / $236K-$246K MFJ for 2026). Roth 401(k) has no income limit.';
+    rothMsg += ' Note: At $' + (salary/1000).toFixed(0) + 'K income verify Roth IRA eligibility (' + irsY.rothS + ' single / ' + irsY.rothM + ' MFJ for ' + irsY.year + '). Roth 401(k) has no income limit.';
   }
   if (guidanceEl) {
     guidanceEl.style.display = 'block';
@@ -11635,12 +11668,13 @@ window.runHSATracker = function() {
   const el = document.getElementById('hsaResults');
   if (!el) return;
   const balance  = parseFloat(String(document.getElementById('hsaBalance')?.value||'').replace(/,/g,'')) || 0;
-  const annual   = parseFloat(String(document.getElementById('hsaAnnualContrib')?.value||'').replace(/,/g,'')) || 4300;
+  const annual   = parseFloat(String(document.getElementById('hsaAnnualContrib')?.value||'').replace(/,/g,'')) || window.kIrs().hsa;
   const age      = parseInt(String(document.getElementById('hsaCurrentAge')?.value||'').replace(/,/g,'')) || 40;
   const ret      = parseFloat(String(document.getElementById('hsaReturn')?.value||'').replace(/,/g,'')) / 100 || 0.07;
   const taxRate  = parseFloat(String(document.getElementById('hsaTaxRate')?.value||'').replace(/,/g,'')) / 100 || 0.22;
   const coverage = document.getElementById('hsaCoverage')?.value || 'individual';
-  const limit    = coverage === 'family' ? 8550 : 4300;
+  const irsH     = window.kIrs();
+  const limit    = coverage === 'family' ? irsH.hsaFam : irsH.hsa;
   const yearsTo65= Math.max(1, 65 - age);
   const fc  = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(n||0);
 
@@ -11677,7 +11711,7 @@ window.runHSATracker = function() {
       ${card('vs Taxable Account', fc(taxableBal))}
       ${card('HSA Advantage', fc(hsaAdvantage), 'var(--positive-color,#27ae60)')}
       ${card('Total Tax Savings', fc(totalTaxSavings), 'var(--positive-color,#27ae60)')}
-      ${card('IRS Limit ${new Date().getFullYear()}', fc(fullLimit) + (catchUp ? ' (+$1K catch-up)' : ''))}
+      ${card('IRS Limit ' + irsH.year, fc(fullLimit) + (catchUp ? ' (+$1K catch-up)' : ''))}
       ${card('You Contribute', fc(annual), annual >= fullLimit ? 'var(--positive-color,#27ae60)' : 'var(--negative-color,#e74c3c)')}
     </div>
     ${underContrib > 0 ? `<div style="background:rgba(231,76,60,0.07);border:1px solid rgba(231,76,60,0.2);border-radius:9px;padding:10px 14px;margin-bottom:14px;font-size:0.82rem;">
@@ -11710,7 +11744,7 @@ window.runHSATracker = function() {
         <div>Withdrawals: LT capital gains tax</div>
       </div>
     </div>
-    <p style="font-size:0.68rem;color:var(--text-color-secondary);margin-top:10px;">IRS 2026 HSA limits: $4,300 individual / $8,550 family. Age 55+ catch-up: +$1,000. Must be enrolled in an HDHP (High-Deductible Health Plan) to contribute. Not financial advice.</p>`;
+    <p style="font-size:0.68rem;color:var(--text-color-secondary);margin-top:10px;">IRS ${irsH.year} HSA limits: ${fc(irsH.hsa)} individual / ${fc(irsH.hsaFam)} family. Age 55+ catch-up: +$1,000. Must be enrolled in an HDHP (High-Deductible Health Plan) to contribute. Not financial advice.</p>`;
 };
 
 function openHSAWidget() {
@@ -12368,9 +12402,9 @@ window.syncToNetWorthTimeline = async function() {
 
 // IRS contribution limits by age bracket (SECURE 2.0, 2026 values)
 const T62_LIMITS = {
-  base:        23500,  // everyone
-  catchup_50:   7500,  // age 50-59 and 64+
-  catchup_6063:11250,  // SECURE 2.0 super catch-up ages 60-63
+  get base()         { return window.kIrs().k401; },  // everyone
+  get catchup_50()   { return window.kIrs().cu; },    // age 50-59 and 64+
+  get catchup_6063() { return window.kIrs().scu; },   // SECURE 2.0 super catch-up ages 60-63
 };
 
 // Social Security bend points / FRA info
@@ -15346,6 +15380,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
    gain next to Fidelity's numbers — while you keep copying Fidelity's figures as-is every week. */
 (function () {
   const money = n => (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const whole = n => (n < 0 ? '−' : '') + '$' + Math.round(Math.abs(n)).toLocaleString('en-US');
   const list = () => (window.portfolioData && Array.isArray(window.portfolioData.costAdjustments)) ? window.portfolioData.costAdjustments : [];
   const total = acct => list().filter(a => a.accountType === acct).reduce((s, a) => s + (+a.amount || 0), 0);
 
@@ -15360,7 +15395,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     }
     const trueCost = fidelityCost - adj, gl = value - trueCost, pct = trueCost > 0 ? gl / trueCost * 100 : 0;
     const col = gl >= 0 ? '#10b981' : '#ef4444', sign = gl >= 0 ? '+' : '';
-    const body = `<span style="opacity:0.75;">True cost</span> <b class="pv">${money(trueCost)}</b> · <span style="opacity:0.75;">true gain</span> <b class="pv" style="color:${col};">${sign}${money(gl)} (${sign}${pct.toFixed(2)}%)</b>`;
+    const body = `<span style="opacity:0.75;">True cost</span> <b class="pv">${whole(trueCost)}</b> · <span style="opacity:0.75;">true gain</span> <b class="pv" style="color:${col};">${sign}${whole(gl)} (${sign}${pct.toFixed(2)}%)</b>`;
     const edit = `<a href="#" onclick="event.preventDefault();event.stopPropagation();window.openCostAdjustments('${acct}')" style="margin-left:6px;color:var(--text-color-secondary);font-size:0.9em;" title="Fidelity cost minus ${money(adj)} of exchange gains">ⓘ</a>`;
     return where === 'group'
       ? `<div class="group-stat-item" style="flex-basis:100%;margin-top:4px;"><div class="detail-value" style="font-size:0.8rem;font-weight:500;">${body}${edit}</div></div>`
@@ -15689,6 +15724,236 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     }, 1000);
   }
   if (document.readyState === 'complete') setup(); else window.addEventListener('load', setup);
+})();
+</script>
+<style id="k-dec22b-styles">
+/* 2026-12-22: countdown in the action bar, scan on demand, pins + Ctrl+K, attention card */
+#nextUpdateTimer.k-inline-timer { order:9; font-size:0.8rem; font-weight:600; color:var(--text-color-secondary); background:none; border:0; box-shadow:none; padding:0 4px; margin:0; align-self:center; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.refresh-status-box { pointer-events:none; } .refresh-status-box .refresh-message-card { pointer-events:auto; }
+@media (max-width:640px) {
+  .k-hero-stats .stat-card { padding-bottom:14px !important; }
+  .k-hero-stats .stat-card > div[style*="position:absolute"] { position:static !important; margin-top:6px; flex-wrap:wrap; }
+}
+#kPins { display:flex; flex-wrap:wrap; gap:6px; padding:6px 16px 10px; }
+@media (max-width:600px){ #kPins { padding:6px 10px 10px; } }
+.kx-btn { font:inherit; font-size:0.8rem; font-weight:700; padding:6px 12px; min-height:34px; border-radius:8px; cursor:pointer; border:1px solid var(--border-color); background:var(--card-bg-color); color:var(--text-color); text-decoration:none; display:inline-flex; align-items:center; }
+.kx-btn:hover { border-color:#7c3aed; } .kx-btn.main { background:#6d28d9; border-color:#6d28d9; color:#fff; }
+.kx-btn:focus-visible, .kx-in:focus-visible, .kx-row:focus-visible, .kx-pin:focus-visible { outline:2px solid #7c3aed; outline-offset:2px; }
+.kx-sub { font-size:0.8rem; color:var(--text-color-secondary); line-height:1.5; }
+#kAttn { background:var(--card-bg-color); border:1px solid var(--border-color); border-radius:12px; padding:12px 16px; margin:0 0 20px; }
+#kAttn ul { list-style:none; margin:4px 0 0; padding:0; } #kAttn li { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; justify-content:space-between; padding:7px 0; border-top:1px solid var(--border-color); font-size:0.86rem; line-height:1.45; } #kAttn li:first-child { border-top:0; }
+#kAttn li > span { flex:1 1 240px; min-width:0; }
+.kx-ov { position:fixed; inset:0; z-index:12000; background:rgba(0,0,0,0.55); display:flex; align-items:flex-start; justify-content:center; padding:9vh 14px 20px; }
+.kx-box { width:100%; max-width:580px; max-height:80vh; overflow:auto; background:var(--card-bg-color); color:var(--text-color); border:1px solid var(--border-color); border-radius:14px; padding:16px; box-shadow:0 20px 60px rgba(0,0,0,0.4); }
+.kx-in { width:100%; box-sizing:border-box; font:inherit; font-size:16px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-color); color:var(--text-color); }
+.kx-line { display:flex; align-items:center; gap:6px; } .kx-row { flex:1; min-width:0; text-align:left; font:inherit; font-size:0.9rem; padding:9px 10px; border:0; border-radius:8px; background:transparent; color:inherit; cursor:pointer; }
+.kx-line.on .kx-row, .kx-row:hover { background:var(--bg-color); }
+.kx-pin { font:inherit; border:0; background:transparent; color:inherit; cursor:pointer; min-width:38px; min-height:38px; border-radius:8px; }
+.kx-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:12px 0; } .kx-form label { font-size:0.8rem; font-weight:700; display:flex; flex-direction:column; gap:4px; }
+.kx-acts { display:flex; flex-wrap:wrap; gap:8px; }
+.kx-est { font-size:0.72rem; font-weight:600; color:var(--text-color-secondary); }
+</style>
+<script id="k-dec22b">
+/* ═══ 2026-12-22 ═══ estimates between real 401(k)/529 prices, fund distributions, pinned tools, Ctrl+K.
+   Estimates are never written into priceCache or manualPrices: the stored price is always the real one. */
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id), DAY = 864e5;
+  const H = () => (typeof window.__getFirebaseHandles === 'function' && window.__getFirebaseHandles()) || {};
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const get = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+  const K = window._k401 = window._k401 || {}, usd = n => K.formatCurrency ? K.formatCurrency(n) : '$' + (+n).toFixed(2);
+  const etDay = ms => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+  const noon = d => Date.parse(d + 'T17:00:00Z'), apart = (a, b) => Math.abs(noon(a) - noon(b)) / DAY;
+  const label = d => new Date(noon(d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const redraw = () => { const u = H().updateDisplay; return u ? Promise.resolve(u(false)).then(drawAttn) : drawAttn(); };
+  let P = get('k401Prefs', {});
+  async function savePrefs() {
+    put('k401Prefs', P); const h = H();
+    if (h.db && h.userId) try { await h.setDoc(h.doc(h.db, 'users', h.userId), { prefs: { ui: P } }, { merge: true }); } catch (e) { console.warn('[Prefs]', e); }
+  }
+  async function loadPrefs() { const h = H(); try { const s = await h.getDoc(h.doc(h.db, 'users', h.userId)), u = s.exists() && s.data().prefs && s.data().prefs.ui; if (u) { P = Object.assign({}, P, u); put('k401Prefs', P); } } catch (e) { console.warn('[Prefs]', e); } }
+  async function chart(sym, q) {
+    const u = K.YAHOO_PROXY + '/raw?url=' + encodeURIComponent('https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(sym) + '?' + q);
+    const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error('HTTP ' + r.status);
+    return (await r.json()).chart.result[0];
+  }
+
+  /* ── Estimates ── */
+  const PROXY = { 'US LARGE CAP EQUITY FUND': 'SPY', 'EQUITY INDEX FUND': 'SPY', 'SM MIDCAP CORE INDEX': 'VXF', 'US SMALL/MID CAP EQ': 'VXF' };
+  const NAMES = { SPY: 'S&P 500', VXF: 'small/mid caps' }, ser = {}; let serAt = 0;
+  const upTo = (a, d) => { for (let i = a.length - 1; i >= 0; i--) if (a[i].d <= d) return i; return -1; };
+  const estOn = () => P.est !== false, mix529 = () => P.mix529 != null ? P.mix529 : '';
+  async function loadIndex() {
+    if (Date.now() - serAt < 5e5 || !K.YAHOO_PROXY) return;
+    await Promise.all(['SPY', 'VXF', 'AGG'].map(async s => { try { const r = await chart(s, 'interval=1d&range=6mo'), c = r.indicators.adjclose[0].adjclose, a = r.timestamp.map((t, i) => ({ d: etDay(t * 1000), c: c[i] })).filter(x => x.c > 0); if (a.length > 1) { ser[s] = a; serAt = Date.now(); } } catch (e) { console.warn('[Estimate]', s, e); } }));
+  }
+  // Called for every 401(k)/529 holding after its real price is set
+  window.k401Estimate = function (h, cached) {
+    const stamp = cached && cached.manualPriceEntryTimestamp;
+    if (!estOn() || !stamp || !(h.currentPrice > 0)) return;
+    const day = etDay(stamp), sess = K.currentSessionKey(); if (day >= K.previousSessionKey()) return;       // recent enough: use it as is
+    let mix; if (h.accountType === '529 College Saving') { const m = mix529(); if (m === '') return; mix = [['SPY', m / 100], ['AGG', 1 - m / 100]].filter(x => x[1] > 0); }
+    else if (PROXY[h.symbol]) mix = [[PROXY[h.symbol], 1]]; else return;
+    const et = new Date(new Date(stamp).toLocaleString('en-US', { timeZone: 'America/New_York' })), lim = et.getHours() >= 18 ? day : etDay(noon(day) - DAY);   // a NAV is published about 6 PM ET
+    let k = 0, d = 0;
+    for (const [s, w] of mix) { const a = ser[s]; if (!a) return; const i = upTo(a, lim), j = upTo(a, sess); if (i < 0 || j <= i) return; k += w * a[j].c / a[i].c; if (a[j].d === sess) d += w * (a[j].c / a[j - 1].c - 1); }
+    h.estimated = { day, real: h.currentPrice, from: h.accountType === '529 College Saving' ? mix529() + '% stocks' : NAMES[mix[0][0]] };
+    h.currentPrice *= k; h.previousClosePrice = h.currentPrice / (1 + d);
+  };
+  window.k401EstNote = list => { const e = (list || []).filter(h => h.estimated); return e.length ? 'Estimated from index moves. Last real prices: ' + label(e.map(h => h.estimated.day).sort()[0]) : ''; };
+
+  /* ── Fund distributions (Fidelity's figures; Yahoo can be days late) ── */
+  const KNOWN = { FSELX: [{ ex: '2026-12-18', amt: 6.85, nav: 42.79 }], FXAIX: [{ ex: '2026-12-18', amt: 0.841, nav: 253.47 }] }, ev = {}; let evAt = 0;
+  const merge = (...l) => { const o = []; l.flat().forEach(x => { if (x && !o.some(y => apart(x.ex, y.ex) <= 5)) o.push(x); }); return o; };
+  const typed = s => ((get('kProfile', {}).dists || {})[s]) || [];          // entered in the stocks app on this device
+  const lists = s => merge(KNOWN[s] || [], typed(s), ev[s] || []);
+  const funds = () => (window.calculateHoldingsAndCash ? window.calculateHoldingsAndCash() : []).filter(h => h.accountType !== '401(k)' && h.accountType !== '529 College Saving' && K.isMutualFundHolding(h));
+  async function loadDist() {
+    if (Date.now() - evAt < 36e5) return; evAt = Date.now();
+    await Promise.all([...new Set(funds().map(h => h.symbol))].map(async s => { try { const r = await chart(s, 'interval=1d&range=3mo&events=div%7CcapitalGains'), c = r.indicators.quote[0].close, days = {}; r.timestamp.forEach((t, i) => { days[etDay(t * 1000)] = c[i]; });
+      ev[s] = ['dividends', 'capitalGains'].flatMap(k => Object.values((r.events && r.events[k]) || {})).map(e => { const ex = etDay(e.date * 1000); return { ex, amt: +e.amount, nav: days[ex] || null }; }).filter(x => x.amt > 0); } catch (e) { console.warn('[Dist]', s, e); } }));
+  }
+  function pending() {
+    const out = [], done = (window.portfolioData && window.portfolioData.distDone) || {}, today = etDay(Date.now());
+    funds().forEach(h => lists(h.symbol).forEach(x => {
+      if (x.ex > today || Date.now() - noon(x.ex) > 45 * DAY) return;
+      const key = [h.symbol, x.ex, h.accountType, h.platform].join('|'); if (done[key] && done[key] !== 'reinvest') return;
+      const day = t => String(t.date || '').slice(0, 10), sh = h.transactions.reduce((a, t) => day(t) < x.ex ? a + (/^buy$/i.test(t.transactionType) ? 1 : /^sell$/i.test(t.transactionType) ? -1 : 0) * (+t.shares || 0) : a, 0);
+      if (!(sh > 0.001)) return;
+      const cash = sh * x.amt, add = x.nav ? cash / x.nav : 0, got = h.transactions.filter(t => /^buy$/i.test(t.transactionType) && day(t) >= x.ex && apart(day(t), x.ex) <= 8 && x.nav && Math.abs(t.price / x.nav - 1) < 0.02).reduce((a, t) => a + (+t.shares || 0), 0);
+      if (add > 0 && Math.abs(got / add - 1) < 0.05) return;                    // already imported from Fidelity
+      if (done[key] && h.transactions.some(t => t.distKey === key)) return;     // recorded here; asks again if a backup without it is restored
+      out.push({ h, x, key, sh, cash, add });
+    }));
+    return out;
+  }
+  function openDist(key) {
+    const p = pending().find(z => z.key === key); if (!p) return;
+    const d = dialog(`<b>${esc(p.h.symbol)}: distribution on ${label(p.x.ex)}</b><p class="kx-sub">${esc(p.h.accountType)} at ${esc(p.h.platform)}. ${p.sh.toFixed(3)} shares × $${p.x.amt} = <b>${esc(usd(p.cash))}</b>. Check the shares and price against Fidelity before saving.</p>
+      <div class="kx-form"><label>New shares (if reinvested)<input class="kx-in" id="kxSh" type="number" step="0.001" min="0" value="${p.add ? p.add.toFixed(3) : ''}"></label><label>Reinvest price ($)<input class="kx-in" id="kxPx" type="number" step="0.01" min="0" value="${p.x.nav || ''}"></label></div>
+      <p class="kx-sub" id="kxErr" role="alert"></p><div class="kx-acts"><button class="kx-btn main" id="kxRe">Reinvested: add shares</button><button class="kx-btn" id="kxCash">Paid in cash</button><button class="kx-btn" id="kxSkip">Already in my records</button><button class="kx-btn" data-close>Close</button></div>
+      <p class="kx-sub" style="margin-top:10px;">Paid in cash only clears this reminder. Use “Sync cash with broker” to update the cash balance. A backup is saved before shares are added.</p>`);
+    let busy = false;
+    const save = async mode => {
+      if (busy) return; const sh = parseFloat(d.q('#kxSh').value), px = parseFloat(d.q('#kxPx').value), h = H(), err = m => { d.q('#kxErr').textContent = m; };
+      if (mode === 'reinvest' && !(sh > 0 && px > 0)) return err('Enter the shares and price.');
+      if (!h.saveDataToFirestore) return err('Not connected yet. Try again in a moment.');
+      busy = true;
+      if (mode === 'reinvest') {
+        let ok = false; try { ok = !!(window.takeVerifiedSnapshot && await window.takeVerifiedSnapshot('Before ' + p.h.symbol + ' distribution')); } catch (e) { console.warn('[Dist] backup', e); }
+        if (!ok && !confirm('Could not save a backup first. Continue anyway?')) { busy = false; return; }
+        const b = p.h.transactions[0] || {}, t = { id: Date.now(), transactionType: 'BUY', date: p.x.ex, symbol: p.h.symbol, name: p.h.name || p.h.symbol, shares: sh, price: px, type: p.h.type, accountType: p.h.accountType, platform: p.h.platform, distKey: p.key, note: 'Reinvested distribution $' + p.x.amt + '/share' };
+        if (b.dividend != null) t.dividend = b.dividend;
+        window.portfolioData.transactions.push(t);
+      }
+      window.portfolioData.distDone = Object.assign({}, window.portfolioData.distDone, { [p.key]: mode });
+      await h.saveDataToFirestore(); if (h.logActivity) h.logActivity(p.h.symbol + ' distribution: ' + mode);
+      d.close(); await redraw();
+    };
+    d.q('#kxRe').onclick = () => save('reinvest'); d.q('#kxCash').onclick = () => save('cash'); d.q('#kxSkip').onclick = () => save('skip');
+  }
+
+  /* ── Needs attention (hidden when there is nothing) ── */
+  let attnHTML = '';
+  function drawAttn() {
+    if (!window.calculateHoldingsAndCash || !window.portfolioData) return;
+    const items = pending().map(p => `<li><span><b>${esc(p.h.symbol)}</b> paid $${p.x.amt}/share on ${label(p.x.ex)}: <span class="pv">${esc(usd(p.cash))}</span> in ${esc(p.h.accountType)} is not in this app yet.</span><button type="button" class="kx-btn main" data-kxd="${esc(p.key)}">Reinvested or cash?</button></li>`);
+    const all = window.calculateHoldingsAndCash(), pc = window.priceCache || {}, today = etDay(Date.now());
+    ['401(k)', '529 College Saving'].forEach(a => {
+      const h = all.filter(x => x.accountType === a && (pc[x.symbol] || {}).manualPriceEntryTimestamp); if (!h.length) return;
+      const day = h.map(x => etDay(pc[x.symbol].manualPriceEntryTimestamp)).sort()[0]; if (apart(day, today) <= 7) return;
+      items.push(`<li><span><b>${a}</b> ${h.some(x => x.estimated) ? 'is estimated from index moves. The last real prices are' : 'prices are'} from ${label(day)}.</span><button type="button" class="kx-btn" data-kxhow>Load real prices</button></li>`);
+    });
+    const tv = $('totalValue'); let note = $('kEstTotal'); if (tv && !note) { note = document.createElement('div'); note.id = 'kEstTotal'; note.className = 'kx-est'; tv.parentNode.appendChild(note); }
+    if (note) { const n = [...new Set(all.filter(x => x.estimated).map(x => x.accountType === '401(k)' ? '401(k)' : '529'))]; note.textContent = n.length ? 'Includes ' + n.join(' and ') + ' estimate' : ''; }
+    let box = $('kAttn'); const html = items.length ? `<b>Needs attention (${items.length})</b><ul>${items.join('')}</ul>` : '';
+    if (!html) { if (box) box.remove(); attnHTML = ''; return; }
+    if (!box) { const a = $('contributionTrackerSection'); if (!a) return; box = document.createElement('section'); box.id = 'kAttn'; a.parentNode.insertBefore(box, a); attnHTML = ''; }
+    if (html !== attnHTML) { box.innerHTML = html; attnHTML = html; }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-kxd],[data-kxhow]'); if (!b) return;
+    if (b.dataset.kxd != null) return openDist(b.dataset.kxd);
+    const d = dialog(`<b>Load real 401(k) and 529 prices</b><ol style="line-height:1.7;padding-left:20px;font-size:0.9rem;"><li>On Fidelity, open Portfolio, then Positions.</li><li>Download the Positions file (CSV).</li><li>Choose it with Import Broker CSV below.</li></ol><div class="kx-acts"><button class="kx-btn main" id="kxImp">Import Broker CSV</button><button class="kx-btn" data-close>Close</button></div>`);
+    d.q('#kxImp').onclick = () => { d.close(); if (window.openBrokerImport) window.openBrokerImport(); };
+  });
+
+  function dialog(html, onClose) {
+    const back = document.activeElement, ov = document.createElement('div'); ov.className = 'kx-ov'; ov.innerHTML = '<div class="kx-box" role="dialog" aria-modal="true">' + html + '</div>';
+    const close = () => { ov.remove(); document.removeEventListener('keydown', key, true); if (onClose) onClose(); if (back && back.focus) back.focus(); }, key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    ov.addEventListener('mousedown', e => { if (e.target === ov) close(); }); document.addEventListener('keydown', key, true); document.body.appendChild(ov);
+    ov.querySelectorAll('[data-close]').forEach(b => b.onclick = close); const f = ov.querySelector('input,button'); if (f) f.focus();
+    return { q: s => ov.querySelector(s), close };
+  }
+
+  /* ── Pinned tools + Ctrl+K ── */
+  const clean = s => String(s || '').replace(/\s+/g, ' ').trim(), slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  function tools() {
+    const out = [], seen = new Set(), add = (t, run) => { t = clean(t); const key = slug(t); if (!key || seen.has(key)) return; seen.add(key); out.push({ key, label: t, run }); };
+    const src = $('_enhControlsInjected'); if (src) [...src.children].forEach(o => { if (!/^(SCRIPT|STYLE|TEMPLATE)$/.test(o.tagName) && o.style.display !== 'none') add(o.textContent, () => { o.click(); reveal(); }); });
+    document.querySelectorAll('.k-hdr-tools-menu .k-item').forEach(b => add(b.textContent, () => b.click()));
+    add('📊 Snapshot', () => window.openPortfolioSnapshot()); add('🔔 Alerts', () => window.openAlertsModal());
+    add('📥 Import Broker CSV', () => window.openBrokerImport && window.openBrokerImport()); add('💵 Sync cash with broker', () => window.openCashSync && window.openCashSync());
+    add('📡 Market scan', () => window.kOpenScan && window.kOpenScan()); add('⚙️ Settings', () => window.openSettingsModal());
+    return out;
+  }
+  // widgets open further down the page: bring the one that just appeared into view
+  let before = null; const wids = () => [...document.querySelectorAll('[id$="Widget"],[id$="widget"]')].filter(w => w.offsetParent);
+  function reveal() { setTimeout(() => { const w = wids().find(x => !before || !before.includes(x)); if (w) w.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); }, 250); }
+  const run = t => { before = wids(); t.run(); };
+  const DEF = [/target 62/i, /snapshot/i, /import broker/i, /^.{0,4}timeline/i, /rebalance/i];
+  const pins = all => Array.isArray(P.pins) ? P.pins : DEF.map(r => (all.find(t => r.test(t.label)) || {}).key).filter(Boolean);
+  function drawPins() {
+    const bar = $('kToolbar'); if (!bar) return; let row = $('kPins'); if (!row) { row = document.createElement('div'); row.id = 'kPins'; bar.parentNode.insertBefore(row, bar.nextSibling); }
+    const all = tools(), mk = (t, c, f) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'kx-btn' + c; b.textContent = t; b.onclick = f; return b; };
+    row.replaceChildren(mk('Search tools' + (matchMedia('(pointer: fine)').matches ? ' (Ctrl+K)' : ''), ' main', openPalette), ...pins(all).map(k => all.find(t => t.key === k)).filter(Boolean).map(t => mk(t.label, '', () => run(t))));
+  }
+  let open = false;
+  function openPalette() {
+    if (open) return; open = true; const all = tools();
+    const syms = [...new Set((window.calculateHoldingsAndCash ? window.calculateHoldingsAndCash() : []).map(h => h.symbol))].sort().map(s => ({ key: 's:' + s, label: s, sym: 1, run: () => { const el = [...document.querySelectorAll('.investment-symbol')].find(x => clean(x.textContent) === s); if (!el) return; const g = el.closest('.group-content,.account-group,[id^="group"]'); if (!el.offsetParent && g) { const hd = g.previousElementSibling || g.firstElementChild; if (hd) hd.click(); } setTimeout(() => { const e2 = [...document.querySelectorAll('.investment-symbol')].find(x => clean(x.textContent) === s && x.offsetParent) || el; e2.scrollIntoView({ block: 'center' }); }, 300); } }));
+    const d = dialog('<input class="kx-in" id="kxQ" autocomplete="off" placeholder="Type a tool or a symbol" aria-label="Search tools"><p class="kx-sub" style="margin:8px 0;">Use ☆ to pin a tool under the menus (up to 6). <span id="kxM" role="status"></span></p><div id="kxL"></div>', () => { open = false; });
+    const q = d.q('#kxQ'), L = d.q('#kxL'); let cur = 0, hits = [];
+    const draw = () => {
+      const w = q.value.toLowerCase().split(/\s+/).filter(Boolean); hits = [...all, ...syms].filter(t => w.every(z => t.label.toLowerCase().includes(z)) && (w.length || !t.sym)).slice(0, 60); cur = Math.max(0, Math.min(cur, hits.length - 1)); L.replaceChildren();
+      if (!hits.length) L.innerHTML = '<p class="kx-sub">No match.</p>';
+      hits.forEach((t, i) => { const l = document.createElement('div'); l.className = 'kx-line' + (i === cur ? ' on' : ''); const b = document.createElement('button'); b.type = 'button'; b.className = 'kx-row'; b.textContent = t.label; b.onclick = () => { d.close(); run(t); }; l.appendChild(b);
+        if (!t.sym) { const have = pins(all), on = have.includes(t.key), p = document.createElement('button'); p.type = 'button'; p.className = 'kx-pin'; p.textContent = on ? '★' : '☆'; p.setAttribute('aria-pressed', on); p.setAttribute('aria-label', (on ? 'Unpin ' : 'Pin ') + t.label);
+          p.onclick = () => { const v = have.filter(k => all.some(z => z.key === k)); if (!on && v.length >= 6) { d.q('#kxM').textContent = 'Unpin one first.'; return; } P.pins = on ? v.filter(k => k !== t.key) : [...v, t.key]; d.q('#kxM').textContent = ''; draw(); drawPins(); savePrefs(); }; l.appendChild(p); }
+        L.appendChild(l); });
+      const o = L.querySelector('.on'); if (o) o.scrollIntoView({ block: 'nearest' });
+    };
+    q.oninput = () => { cur = 0; draw(); }; q.onkeydown = e => { if (e.key === 'ArrowDown') { cur++; e.preventDefault(); draw(); } else if (e.key === 'ArrowUp') { cur--; e.preventDefault(); draw(); } else if (e.key === 'Enter' && hits[cur]) { e.preventDefault(); const t = hits[cur]; d.close(); run(t); } };
+    draw();
+  }
+  window.addEventListener('keydown', e => {
+    const lock = $('alOverlay'), locked = lock && lock.style.display !== 'none';
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && !locked && H().userId) { e.preventDefault(); e.stopImmediatePropagation(); openPalette(); }
+  }, true);
+
+  /* ── Settings: estimate switches ── */
+  function settings() {
+    const c = $('kEstOn'), m = $('kEst529'); if (!c || !m) return; const fill = () => { c.checked = estOn(); m.value = String(mix529()); }; fill();
+    const o = window.openSettingsModal; if (o) window.openSettingsModal = function () { const r = o.apply(this, arguments); fill(); return r; };
+    c.onchange = () => { P.est = c.checked; savePrefs(); redraw(); }; m.onchange = () => { P.mix529 = m.value === '' ? '' : +m.value; savePrefs(); redraw(); };
+  }
+  function limits() { const s = $('ageBracketSelect'), y = window.kIrs(); if (!s) return; const f = n => '$' + n.toLocaleString('en-US'), t = { under50: `Under 50: 401k ${f(y.k401)} / IRA ${f(y.ira)}`, '50to59': `Age 50-59 or 64+: 401k ${f(y.k401 + y.cu)} / IRA ${f(y.ira + y.iraCu)}`, '60to63': `Age 60-63: 401k ${f(y.k401 + y.scu)} / IRA ${f(y.ira + y.iraCu)}` };
+    [...s.options].forEach(o => { if (t[o.value]) o.textContent = t[o.value]; });
+    const a = $('t62aContrib401k'); if (a && a.value.replace(/,/g, '') === '23500') a.value = a.type === 'number' ? y.k401 : y.k401.toLocaleString('en-US'); const hs = $('hsaAnnualContrib'); if (hs && hs.value.replace(/,/g, '') === '4300') hs.value = hs.type === 'number' ? y.hsa : y.hsa.toLocaleString('en-US'); const cv = $('hsaCoverage'); if (cv) [...cv.options].forEach(o => { o.textContent = o.value === 'family' ? `Family (limit: ${f(y.hsaFam)})` : `Individual (limit: ${f(y.hsa)})`; }); }
+
+  async function start() {
+    settings(); limits();
+    const bar = document.querySelector('.k-actionbar'), t = $('nextUpdateTimer'); if (bar && t) { t.classList.add('k-inline-timer'); bar.appendChild(t); }
+    let n = 0; const iv = setInterval(() => { drawPins(); if (++n > 30) clearInterval(iv); }, 2000);        // add-ons inject their tools over the first seconds
+    for (let i = 0; i < 600 && !(H().userId && window.portfolioData && (window.portfolioData.transactions || []).length); i++) await new Promise(r => setTimeout(r, 500));
+    if (!H().userId) return;
+    await loadPrefs(); drawPins(); await Promise.all([loadIndex(), loadDist()]); await redraw(); setTimeout(redraw, 4000);
+    setInterval(async () => { if (document.hidden) return; await loadIndex(); await loadDist(); redraw(); }, 6e5);
+  }
+  window.k401x = { pending, openDist, tools, openPalette, prefs: () => P, drawAttn };
+  if (document.readyState === 'complete') start(); else window.addEventListener('load', start);
 })();
 </script>
 </body>
