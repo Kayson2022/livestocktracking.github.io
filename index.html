@@ -15854,7 +15854,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   const estOn = () => P.est !== false, mix529 = () => P.mix529 != null ? P.mix529 : '';
   async function loadIndex() {
     if (Date.now() - serAt < 5e5 || !K.YAHOO_PROXY) return;
-    await Promise.all(['SPY', 'VXF', 'AGG'].map(async s => { try { const r = await chart(s, 'interval=1d&range=6mo'), c = r.indicators.adjclose[0].adjclose, a = r.timestamp.map((t, i) => ({ d: etDay(t * 1000), c: c[i] })).filter(x => x.c > 0); if (a.length > 1) { ser[s] = a; serAt = Date.now(); } } catch (e) { console.warn('[Estimate]', s, e); } }));
+    await Promise.all(['SPY', 'VXF', 'AGG'].map(async s => { try { const r = await chart(s, 'interval=1d&range=6mo'), c = r.indicators.adjclose[0].adjclose.slice(), m = r.meta || {}, z = c.length - 1; if (!(c[z] > 0) && m.regularMarketPrice > 0 && etDay(m.regularMarketTime * 1000) === etDay(r.timestamp[z] * 1000)) c[z] = m.regularMarketPrice; /* Yahoo can leave today's close blank for hours */ const a = r.timestamp.map((t, i) => ({ d: etDay(t * 1000), c: c[i] })).filter(x => x.c > 0); if (a.length > 1) { ser[s] = a; serAt = Date.now(); } } catch (e) { console.warn('[Estimate]', s, e); } }));
   }
   // Called for every 401(k)/529 holding after its real price is set
   window.k401Estimate = function (h, cached) {
