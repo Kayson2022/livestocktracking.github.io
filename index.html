@@ -688,6 +688,11 @@
 <script>
 /* IRS limits, one row per year (irs.gov: Notice 2025-67 / 2026-66 for plans, HSA and gift-tax revenue procedures).
    Each fall: add the new year's row. After the last row, the latest known year is used. */
+// "2026-07-01" must mean July 1 where you are. new Date() reads it as UTC, which is June 30 in the US.
+window.kLocalDate = function (v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
+  return m ? new Date(+m[1], m[2] - 1, +m[3]) : new Date(v);
+};
 window.kIrs = function (year) {
   var T = {
     2026: { k401: 24500, cu: 8000, scu: 11250, ira: 7500, iraCu: 1100, gift: 19000, hsa: 4400, hsaFam: 8750, rothS: '$153K-$168K', rothM: '$242K-$252K' },
@@ -739,7 +744,7 @@ window.kIrs = function (year) {
 .main-content:not(.k-form-open) > .add-investment > .investment-group-header { margin:0 -25px !important; border-radius:15px !important; padding:14px 20px; }
 .k-form-hint { font-size:0.72rem; font-weight:500; color:var(--text-color-secondary); margin-left:8px; }
 /* 3. Header: ☰ Tools menu */
-.k-hdr-tools { position:relative; }
+.k-hdr-tools { display:none; }   /* its items now sit in the four menus; kept as their source */
 .k-hdr-tools-btn { height:40px; padding:0 14px; border-radius:8px; border:1px solid var(--border-color); background:var(--card-bg-color);
   color:var(--text-color); font-size:0.85rem; font-weight:700; cursor:pointer; box-shadow:0 2px 4px var(--shadow-color); white-space:nowrap; }
 .k-hdr-tools-btn[aria-expanded="true"] { border-color:#7c3aed; }
@@ -878,7 +883,6 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         const FMP_API_KEY_STORAGE = 'myPortfolioFmpKey_v4';
         const REFRESH_INTERVAL_KEY = 'myPortfolioRefreshInterval_v4';
         const FINNHUB_PROXY = "https://finnhub-proxy.giolamchieu1975.workers.dev";
-		const CORS_PROXY = "https://api.allorigins.win/raw?url=";
 
 
 
@@ -887,9 +891,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         const CACHE_STALE_TIME_FAST = 300 * 1000; // 5 minutes for Stocks, ETFs
         const CACHE_STALE_TIME_SLOW = 12 * 60 * 60 * 1000; // 12 hours for Mutual Funds, etc.
 
-        let FINNHUB_API_KEY = 'd625tn9r01qvmk0k8fo0d625tn9r01qvmk0k8fog';
-        let ALPHA_VANTAGE_API_KEY = '0ZPH51BZ2N5O9G8Q';
-        let FMP_API_KEY = 'vOqUU3gDIDYWghK8m4ZlsVQwLDnhfYMS';
+        let FINNHUB_API_KEY = '';
+        let ALPHA_VANTAGE_API_KEY = '';
+        let FMP_API_KEY = '';
         const WATCHLIST_ACCOUNT_TYPE = 'Yahoo Finance';
 
         let firebaseApp, db, auth, userId;
@@ -973,7 +977,6 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         async function startApp() {
             document.getElementById('transactionDate').valueAsDate = new Date();
             loadTheme();
-            loadApiKeys();
             loadAutoRefreshInterval();
             loadAutoRefreshState();
             loadStatsVisibility();
@@ -1113,6 +1116,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         
                         // Token sync is handled by the onSnapshot session listener in setupFirestoreListeners.
                         // No blocking getDoc needed here — removes one extra round-trip on login.
+                        loadApiKeys(); // from your account; prices don't wait for it
                         await setupFirestoreListeners(); // Setup listeners, including the session listener
                         updateDataStatus(true); // Call updateDataStatus here - FIXED
                     } else {
@@ -1126,6 +1130,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         // only ever used signed in with Google, the anonymous
                         // path is removed rather than raced against.
                         userId = null;
+                        useApiKeys({}); // don't keep keys in memory after sign-out
                         signInBtn.style.display = 'block';
                         userInfoDiv.style.display = 'none';
                         sessionStorage.removeItem('myAppInvalidationToken');
@@ -2283,10 +2288,38 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         // --- API & Price Fetching (MODIFIED FETCH LOGIC FOR ISOLATION) ---
         const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-        function loadApiKeys() {
-            FINNHUB_API_KEY = localStorage.getItem(FINNHUB_API_KEY_STORAGE) || 'd625tn9r01qvmk0k8fo0d625tn9r01qvmk0k8fog';
-            ALPHA_VANTAGE_API_KEY = localStorage.getItem(ALPHA_VANTAGE_API_KEY_STORAGE) || '0ZPH51BZ2N5O9G8Q';
-            FMP_API_KEY = localStorage.getItem(FMP_API_KEY_STORAGE) || 'vOqUU3gDIDYWghK8m4ZlsVQwLDnhfYMS';
+        // API keys are never in this file. They live in your account at users/{uid}/settings/apiKeys
+        // (same place as the Telegram settings). This browser's older saved keys are used only until then.
+        const apiKeysRef = () => doc(db, 'users', userId, 'settings', 'apiKeys');
+        function useApiKeys(k) {
+            FINNHUB_API_KEY = k.finnhub || '';
+            ALPHA_VANTAGE_API_KEY = k.alphaVantage || '';
+            FMP_API_KEY = k.fmp || '';
+        }
+        function clearLocalApiKeys() {
+            [FINNHUB_API_KEY_STORAGE, ALPHA_VANTAGE_API_KEY_STORAGE, FMP_API_KEY_STORAGE].forEach(k => localStorage.removeItem(k));
+        }
+        async function loadApiKeys() {
+            const uid = userId;
+            const local = { finnhub: localStorage.getItem(FINNHUB_API_KEY_STORAGE), alphaVantage: localStorage.getItem(ALPHA_VANTAGE_API_KEY_STORAGE), fmp: localStorage.getItem(FMP_API_KEY_STORAGE) };
+            useApiKeys(local);
+            try {
+                const snap = await getDoc(apiKeysRef());
+                if (userId !== uid) return;                       // signed out or switched while loading
+                if (snap.exists()) { useApiKeys(snap.data()); clearLocalApiKeys(); }
+            } catch (e) { console.warn('Could not load API keys from your account:', e.message); }
+        }
+        // Saves only the boxes that were edited, so an empty box can't wipe a key that hadn't loaded yet
+        async function saveApiKeys() {
+            const boxes = { finnhub: 'finnhubApiKeyInput', alphaVantage: 'alphaVantageApiKeyInput', fmp: 'fmpApiKeyInput' };
+            const edited = Object.entries(boxes).some(([, id]) => { const el = document.getElementById(id); return el.value.trim() !== (el.dataset.orig || ''); });
+            if (!edited) return;
+            const next = { finnhub: FINNHUB_API_KEY, alphaVantage: ALPHA_VANTAGE_API_KEY, fmp: FMP_API_KEY };
+            Object.entries(boxes).forEach(([k, id]) => { const el = document.getElementById(id), v = el.value.trim(); if (v !== (el.dataset.orig || '')) next[k] = v; });
+            useApiKeys(next);
+            if (!userId) throw new Error('you are not signed in');
+            await setDoc(apiKeysRef(), next, { merge: true });
+            clearLocalApiKeys();
         }
 
         function loadAutoRefreshInterval() {
@@ -2298,8 +2331,8 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             // Numbers come from window.kIrs(): one table, one row per year, switches by itself on January 1
             const y = window.kIrs(), f = n => '$' + n.toLocaleString('en-US');
             const bracket = localStorage.getItem('userAgeBracket') || 'under50';
-            if (bracket === '60to63') return { ira: y.ira + y.iraCu, k401: y.k401 + y.scu, k529: y.gift, label: `Age 60-63 (super catch-up +${f(y.scu)})` };
-            if (bracket === '50to59') return { ira: y.ira + y.iraCu, k401: y.k401 + y.cu, k529: y.gift, label: `Age 50-59 or 64+ (catch-up +${f(y.cu)})` };
+            if (bracket === '60to63') return { ira: y.ira + y.iraCu, k401: y.k401 + y.scu, k529: y.gift, label: `Age 60-63 (super catch-up +${f(y.scu)})`, iraLabel: `Age 50+ (catch-up +${f(y.iraCu)})` };
+            if (bracket === '50to59') return { ira: y.ira + y.iraCu, k401: y.k401 + y.cu, k529: y.gift, label: `Age 50-59 or 64+ (catch-up +${f(y.cu)})`, iraLabel: `Age 50+ (catch-up +${f(y.iraCu)})` };
             return { ira: y.ira, k401: y.k401, k529: y.gift, label: 'Under 50' };
         }
 
@@ -2310,9 +2343,6 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 localStorage.setItem('userAgeBracket', ageBracket);
                 renderContributionTracker(); // refresh limits immediately
             }
-            FINNHUB_API_KEY = document.getElementById('finnhubApiKeyInput').value.trim();
-            ALPHA_VANTAGE_API_KEY = document.getElementById('alphaVantageApiKeyInput').value.trim();
-            FMP_API_KEY = document.getElementById('fmpApiKeyInput').value.trim();
             let newInterval = parseInt(document.getElementById('autoRefreshIntervalInput').value.trim(), 10);
 
             if (isNaN(newInterval) || newInterval < 30) {
@@ -2320,9 +2350,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                 return;
             }
             autoRefreshIntervalSeconds = newInterval;
-            localStorage.setItem(FINNHUB_API_KEY_STORAGE, FINNHUB_API_KEY);
-            localStorage.setItem(ALPHA_VANTAGE_API_KEY_STORAGE, ALPHA_VANTAGE_API_KEY);
-            localStorage.setItem(FMP_API_KEY_STORAGE, FMP_API_KEY);
+            saveApiKeys().catch(e => showConfirmationModal("Your API keys were not saved to your account: " + e.message + ". They work until you close this page.", null));
             localStorage.setItem(REFRESH_INTERVAL_KEY, autoRefreshIntervalSeconds);
 
             logActivity('Application settings saved.');
@@ -2607,13 +2635,11 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         
         // --- ADDED MISSING HELPER FUNCTIONS ---
         async function fetchPriceFromFinnhub(symbol) {
-            if (!FINNHUB_API_KEY) return { currentPrice: null, previousClosePrice: null };
-            
             // Try the proxy first, then fall back to direct Finnhub API
             const endpoints = [
-                `https://finnhub-proxy.giolamchieu1975.workers.dev/quote?symbol=${encodeURIComponent(symbol)}`,
-                `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_API_KEY}`
+                `${FINNHUB_PROXY}/quote?symbol=${encodeURIComponent(symbol)}`
             ];
+            if (FINNHUB_API_KEY) endpoints.push(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${FINNHUB_API_KEY}`);
 
             for (const url of endpoints) {
                 try {
@@ -2643,7 +2669,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         async function fetchPriceFromFMP(symbol) {
              if (!FMP_API_KEY) return { currentPrice: null, previousClosePrice: null };
              try {
-                 const historyUrl = `${CORS_PROXY}https://financialmodelingprep.com/api/v3/historical-price-full/${symbol}?timeseries=2&apikey=${FMP_API_KEY}`;
+                 const historyUrl = `https://financialmodelingprep.com/api/v3/historical-price-full/${symbol}?timeseries=2&apikey=${FMP_API_KEY}`;
                  const historyRes = await fetch(historyUrl);
                  
                  if (!historyRes.ok) {
@@ -2673,7 +2699,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
         async function fetchPriceFromAlphaVantage(symbol) {
             if (!ALPHA_VANTAGE_API_KEY) return { currentPrice: null, previousClosePrice: null };
             try {
-                const url = `${CORS_PROXY}https://www.alphavantage.co/query?function=TIME_SERIES_DAILY_ADJUSTED&symbol=${symbol}&apikey=${ALPHA_VANTAGE_API_KEY}`;
+                const url = `https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=${symbol}&apikey=${ALPHA_VANTAGE_API_KEY}`;
                 const r = await fetch(url);
                 
                 // --- Check for non-OK status ---
@@ -3191,10 +3217,10 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     console.warn(`Yahoo validation failed for ${symbol}:`, e.message);
                 }
 
-                // --- Step 2: Try Alpha Vantage symbol search (via corsproxy.io — works on GitHub Pages) ---
+                // --- Step 2: Try Alpha Vantage symbol search (called directly, never through a public proxy) ---
                 if (ALPHA_VANTAGE_API_KEY) {
                     try {
-                        const avUrl = `https://corsproxy.io/?https://www.alphavantage.co/query?function=SYMBOL_SEARCH&keywords=${symbol}&apikey=${ALPHA_VANTAGE_API_KEY}`;
+                        const avUrl = `https://www.alphavantage.co/query?function=SYMBOL_SEARCH&keywords=${symbol}&apikey=${ALPHA_VANTAGE_API_KEY}`;
                         const avRes = await fetch(avUrl, { cache: 'no-store' });
                         if (avRes.ok) {
                             const txt = await avRes.text();
@@ -4007,9 +4033,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             if (sel) sel.value = saved;
             // Show current bracket in console for debugging
             console.log('Settings opened — current age bracket:', saved);
-            document.getElementById('finnhubApiKeyInput').value = FINNHUB_API_KEY;
-            document.getElementById('alphaVantageApiKeyInput').value = ALPHA_VANTAGE_API_KEY;
-            document.getElementById('fmpApiKeyInput').value = FMP_API_KEY; 
+            [['finnhubApiKeyInput', FINNHUB_API_KEY], ['alphaVantageApiKeyInput', ALPHA_VANTAGE_API_KEY], ['fmpApiKeyInput', FMP_API_KEY]].forEach(([id, v]) => {
+                const el = document.getElementById(id); el.value = v; el.dataset.orig = v;
+            });
             document.getElementById('autoRefreshIntervalInput').value = autoRefreshIntervalSeconds;
             document.getElementById('settingsModal').style.display = 'flex';
         }
@@ -4123,6 +4149,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             document.getElementById('totalValue').textContent = formatWhole(stats.totalValue);
             document.getElementById('totalInvested').textContent = formatWhole(stats.totalCostBasis);
             document.getElementById('totalCashValue').textContent = formatWhole(stats.totalCashValue);
+            const cashNote = document.getElementById('kCashNote');
+            cashNote.hidden = !(stats.totalCashValue > 0);
+            cashNote.innerHTML = `Excludes <span class="pv">${formatWhole(stats.totalCashValue)}</span> cash`;
             const unrealizedEl = document.getElementById('unrealizedGainLoss');
             unrealizedEl.textContent = formatWhole(stats.totalUnrealizedGainLoss);
             unrealizedEl.className = 'stat-value ' + (stats.totalUnrealizedGainLoss >= 0 ? 'positive' : 'negative');
@@ -4363,7 +4392,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                       }
                     </style>
                     <div class="group-stat-item"><div class="detail-label">Value</div><div class="detail-value">${formatWhole(totalGroupValue)}</div></div>
-                    <div class="group-stat-item"><div class="detail-label">Cost Basis</div><div class="detail-value">${formatWhole(totalGroupInvestedCostBasis)}</div></div>
+                    <div class="group-stat-item"><div class="detail-label">Cost Basis${_typeCounts.Cash.size ? ' (excl. cash)' : ''}</div><div class="detail-value">${formatWhole(totalGroupInvestedCostBasis)}</div></div>
                     <div class="group-stat-item"><div class="detail-label">G/L</div><div class="detail-value ${totalGroupGainLoss >= 0 ? 'positive' : 'negative'}">${formatWhole(totalGroupGainLoss)}</div></div>
                     <div class="group-stat-item"><div class="detail-label">G/L %</div><div class="detail-value ${totalGroupGainLoss >= 0 ? 'positive' : 'negative'}">${formatPercentage(totalGroupReturnPercentage)}</div></div>
                     <div class="group-stat-item">
@@ -6075,7 +6104,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                             <div style="font-size:0.75rem;font-weight:700;background:${color}20;color:${color};padding:2px 8px;border-radius:999px;">${pct.toFixed(1)}%</div>
                         </div>
                         <div class="pv" style="font-size:1.3rem;font-weight:800;margin-bottom:4px;">${formatWhole(data.value)}</div>
-                        <div style="font-size:0.8rem;color:var(--text-color-secondary);margin-bottom:8px;">${data.symbols.size} holding${data.symbols.size !== 1 ? 's' : ''}${data.cash ? ' + cash' : ''} · Cost: <span class="pv">${formatWhole(data.cost)}</span></div>
+                        <div style="font-size:0.8rem;color:var(--text-color-secondary);margin-bottom:8px;">${data.symbols.size} holding${data.symbols.size !== 1 ? 's' : ''}${data.cash ? ' + cash' : ''} · Cost${data.cash ? ' (excl. cash)' : ''}: <span class="pv">${formatWhole(data.cost)}</span></div>
                         <div class="pv" style="font-size:0.85rem;font-weight:700;color:var(--${glCls === 'positive' ? 'positive' : 'negative'}-color);">${glSign}${formatWhole(gl)} (${glSign}${glPct.toFixed(2)}%)</div>
                         ${window.k401EstNote && window.k401EstNote(data.list) ? `<div class="kx-est">${window.k401EstNote(data.list)}</div>` : ''}
                         ${typeof window.k401AdjLine === 'function' ? window.k401AdjLine(name, data.cost, data.invested, 'card') : ''}
@@ -6113,7 +6142,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
         function saveManualContribution(account, amount) {
             const data = getManualContributions();
-            data[account] = parseFloat(amount) || 0;
+            if (String(amount).trim() === '') delete data[account]; else data[account] = parseFloat(amount) || 0;
             localStorage.setItem(CONTRIB_STORAGE_KEY, JSON.stringify(data));
             renderContributionTracker();
         }
@@ -6132,7 +6161,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const acctTxnCount = {};
             (portfolioData.transactions || []).forEach(t => {
                 if ((t.transactionType || '').toUpperCase() !== 'BUY') return;
-                const d = new Date(t.date);
+                const d = window.kLocalDate(t.date);
                 if (d.getFullYear() !== year) return;
                 const acct = t.accountType || 'Unknown';
                 if (!acctTotals[acct]) { acctTotals[acct] = 0; acctTxnCount[acct] = 0; }
@@ -6146,7 +6175,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             // 401k and Roth IRA: manual entry (user updates snapshots, not individual transactions)
             // 529 and Brokerage: auto from BUY transactions
             const accounts = [
-                { key: 'Roth IRA',           limit: limits.ira,  color: getAccountColor('Roth IRA'),          note: `${limits.label} IRA limit`,     isManual: true  },
+                { key: 'Roth IRA',           limit: limits.ira,  color: getAccountColor('Roth IRA'),          note: `${limits.iraLabel || limits.label} IRA limit`,     isManual: true  },
                 { key: '401(k)',              limit: limits.k401, color: getAccountColor('401(k)'),             note: `${limits.label} 401(k) limit`,  isManual: true  },
                 { key: '529 College Saving',  limit: limits.k529, color: getAccountColor('529 College Saving'), note: 'Annual gift tax exclusion',     isManual: false }
             ];
@@ -6173,7 +6202,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                            </div>
                            <input id="${inputId}" type="number" min="0" step="100"
                                class="pv-input"
-                               value="${contributed || ''}"
+                               value="${key in manual ? contributed : ''}"
                                placeholder="e.g. 4000"
                                onchange="saveManualContribution('${key}', this.value)"
                                style="width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--border-color);background:var(--card-bg-color);color:var(--text-color);font-size:0.95rem;font-weight:700;box-sizing:border-box;">
@@ -6210,19 +6239,20 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const yearStart    = new Date(year, 0, 1);
             const yearEnd      = new Date(year, 11, 31);
             const totalDays    = Math.round((yearEnd - yearStart) / 86400000) + 1;
-            const daysPassed   = Math.round((now - yearStart) / 86400000) + 1;
+            const daysPassed   = Math.floor((now - yearStart) / 86400000) + 1;
             const daysLeft     = totalDays - daysPassed;
             const pctYearDone  = (daysPassed / totalDays * 100).toFixed(1);
             const monthsLeft   = Math.max(0, 12 - now.getMonth() - 1 + (now.getDate() < 15 ? 0.5 : 0));
 
             // Total IRS limit (401k + IRA)
             const totalLimit   = limits.k401 + limits.ira;
-            const totalContrib = (manual['401(k)'] || 0) + (manual['Roth IRA'] || 0) + (acctTotals['529 College Saving'] || 0);
+            const totalContrib = (manual['401(k)'] || 0) + (manual['Roth IRA'] || 0);   // the 529 has its own limit
+            const missing      = ['401(k)', 'Roth IRA'].filter(k => !(k in manual));
             const totalRemain  = Math.max(0, totalLimit - totalContrib);
             const monthlyNeeded = monthsLeft > 0 ? totalRemain / monthsLeft : 0;
             const onTrackPct   = totalLimit > 0 ? (totalContrib / totalLimit * 100) : 0;
-            const paceColor    = onTrackPct >= parseFloat(pctYearDone) ? '#27ae60' : onTrackPct >= parseFloat(pctYearDone) * 0.8 ? '#f39c12' : '#e74c3c';
-            const paceLabel    = onTrackPct >= parseFloat(pctYearDone) ? '✅ On track' : onTrackPct >= parseFloat(pctYearDone) * 0.8 ? '⚠️ Slightly behind' : '🔴 Behind pace';
+            const paceColor    = missing.length ? '#f39c12' : onTrackPct >= parseFloat(pctYearDone) ? '#27ae60' : onTrackPct >= parseFloat(pctYearDone) * 0.8 ? '#f39c12' : '#e74c3c';
+            const paceLabel    = missing.length ? '✏️ Enter your ' + missing.join(' and ') + ' amount' + (missing.length > 1 ? 's' : '') : onTrackPct >= parseFloat(pctYearDone) ? '✅ On track' : onTrackPct >= parseFloat(pctYearDone) * 0.8 ? '⚠️ Slightly behind' : '🔴 Behind pace';
 
             items.unshift(`
                 <div style="background:var(--card-bg-color);border:1px solid var(--border-color);border-left:4px solid #3498db;border-radius:12px;padding:16px;">
@@ -6231,7 +6261,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     <!-- Total contributed -->
                     <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px;">
                         <span class="pv" style="font-size:1.4rem;font-weight:800;color:#3498db;">${formatWhole(totalContrib)}</span>
-                        <span style="font-size:0.78rem;color:var(--text-color-secondary);">of ${formatWhole(totalLimit)} total limit</span>
+                        <span style="font-size:0.78rem;color:var(--text-color-secondary);">of ${formatWhole(totalLimit)} 401(k) + IRA limit</span>
                     </div>
 
                     <!-- Overall progress bar -->
@@ -6249,7 +6279,9 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                     <div style="background:${paceColor}15;border:1px solid ${paceColor}40;border-radius:8px;padding:10px;margin-bottom:10px;">
                         <div style="font-size:0.82rem;font-weight:700;color:${paceColor};">${paceLabel}</div>
                         <div style="font-size:0.72rem;color:var(--text-color-secondary);margin-top:3px;">
-                            ${totalRemain > 0 ? `Need <span class="pv">${formatWhole(monthlyNeeded)}</span>/mo to max out by Dec 31` : '🎉 Limits maxed out!'}
+                            ${missing.length ? 'Pace shows once these are filled in below. Enter 0 if you put nothing in.'
+                                : totalRemain <= 0 ? '🎉 Limits maxed out!'
+                                : (monthsLeft >= 1 ? `Need <span class="pv">${formatWhole(monthlyNeeded)}</span>/mo to max out by Dec 31.` : `<span class="pv">${formatWhole(totalRemain)}</span> left to max out.`) + ` 401(k) closes Dec 31; IRA stays open until mid-April ${year + 1}.`}
                         </div>
                     </div>
 
@@ -6265,7 +6297,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
                         </div>
                     </div>
                     <div style="font-size:0.65rem;color:var(--text-color-secondary);margin-top:8px;line-height:1.6;">
-                        401(k) + Roth IRA: manual entry · 529: auto from BUY transactions<br>
+                        401(k) + Roth IRA only. The 529 is tracked separately below.<br>
                         🟠 Orange marker = ${pctYearDone}% of year elapsed
                     </div>
                 </div>`);
@@ -6359,7 +6391,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const sel = document.getElementById('monthlyChartYear');
             if (!sel) return;
             const txns = portfolioData.transactions || [];
-            const years = [...new Set(txns.map(t => new Date(t.date).getFullYear()))].sort((a,b) => b-a);
+            const years = [...new Set(txns.map(t => window.kLocalDate(t.date).getFullYear()))].sort((a,b) => b-a);
             if (!years.includes(new Date().getFullYear())) years.unshift(new Date().getFullYear());
             sel.innerHTML = years.map(y => `<option value="${y}" ${y === new Date().getFullYear() ? 'selected' : ''}>${y}</option>`).join('');
         }
@@ -6376,7 +6408,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             const sellData = new Array(12).fill(0);
 
             (portfolioData.transactions || []).forEach(t => {
-                const d = new Date(t.date);
+                const d = window.kLocalDate(t.date);
                 if (d.getFullYear() !== year) return;
                 if (account && t.accountType !== account) return;
                 // Skip cash/money-market transactions
@@ -6784,16 +6816,17 @@ html, body { overflow-x: clip !important; max-width: 100%; }
 
             <div class="form-group">
                 <label for="finnhubApiKeyInput">Finnhub API Key</label>
-                <input type="text" id="finnhubApiKeyInput" placeholder="Enter your Finnhub API Key">
+                <input type="password" autocomplete="off" spellcheck="false" id="finnhubApiKeyInput" placeholder="Enter your Finnhub API Key">
+                <small>Used for earnings dates and as a backup for quotes. Keys are saved in your account, not in the app code.</small>
             </div>
             <div class="form-group">
                 <label for="fmpApiKeyInput">Financial Modeling Prep (FMP) API Key</label>
-                <input type="text" id="fmpApiKeyInput" placeholder="Enter your FMP API Key">
-                <small>Used for Mutual Fund lookups before falling back to Alpha Vantage.</small>
+                <input type="password" autocomplete="off" spellcheck="false" id="fmpApiKeyInput" placeholder="Enter your FMP API Key">
+                <small>Optional. Backup for mutual fund prices.</small>
             </div>
             <div class="form-group">
                 <label for="alphaVantageApiKeyInput">Alpha Vantage API Key</label>
-                <input type="text" id="alphaVantageApiKeyInput" placeholder="Enter your Alpha Vantage API Key">
+                <input type="password" autocomplete="off" spellcheck="false" id="alphaVantageApiKeyInput" placeholder="Enter your Alpha Vantage API Key">
             </div>
             <div class="form-group">
                 <label for="ageBracketSelect">Your Age Bracket (for IRS 2026 contribution limits)</label>
@@ -7032,7 +7065,7 @@ html, body { overflow-x: clip !important; max-width: 100%; }
             <div class="stat-card"> <div class="stat-value" id="totalValue">$0.00</div> <div class="stat-label">Total Portfolio Value</div> </div>
             <div class="stat-card" style="position:relative;padding-bottom:32px;"> <div class="stat-value" id="todayPortfolioGainLoss">$0.00</div> <div class="stat-label">Today's G/L</div> <div style="position:absolute;bottom:8px;left:0;right:0;display:flex;justify-content:center;gap:6px;align-items:center;"> <span id="glSourceLabel" style="font-size:0.65rem;color:var(--text-color-secondary);"></span> <button onclick="showGLDiagnostic()" style="background:var(--bg-color);border:1px solid var(--border-color);border-radius:5px;cursor:pointer;font-size:0.65rem;padding:2px 7px;color:var(--text-color-secondary);">🔍 breakdown</button> </div> </div>
             <div class="stat-card"> <div class="stat-value" id="unrealizedGainLoss">$0.00</div> <div class="stat-label">Unrealized G/L</div> </div>
-            <div class="stat-card"> <div class="stat-value" id="totalInvested">$0.00</div> <div class="stat-label">Total Cost Basis</div> </div>
+            <div class="stat-card"> <div class="stat-value" id="totalInvested">$0.00</div> <div class="stat-label">Total Cost Basis</div> <div id="kCashNote" style="font-size:0.72rem;color:var(--text-color-secondary);" hidden></div> </div>
         </div>
         <button type="button" class="k-more-stats-btn" id="kMoreStatsBtn" aria-expanded="false" onclick="window.kToggleMoreStats()">
             <span id="kMoreStatsLabel">More stats</span> <span class="k-more-count">9</span> <span class="k-chev">▾</span>
@@ -8768,7 +8801,7 @@ body.compact-mode .stat-card { padding:14px 10px !important; }
             sellPrice: price, sellDate: t.date,
             gain: used * (price - lot.price),
             isLong: isLongTerm(lot.date, t.date),
-            year: new Date(t.date).getFullYear()
+            year: window.kLocalDate(t.date).getFullYear()
           });
           lot.shares -= used;
           toSell -= used;
@@ -8999,7 +9032,7 @@ body.compact-mode .stat-card { padding:14px 10px !important; }
         while (toSell > 0.0001 && lots[key].length > 0) {
           const lot = lots[key][0];
           const used = Math.min(toSell, lot.shares);
-          const sellYear = new Date(t.date).getFullYear();
+          const sellYear = window.kLocalDate(t.date).getFullYear();
           if (sellYear === year) {
             const longTerm = isLongTerm(lot.date, t.date);
             const proceeds  = used * price;
@@ -9402,7 +9435,7 @@ function buildTaxLossSection(lots, realizedRows, selectedYear, colorGLfn, pillfn
   const recentBuys = {};
   txns.forEach(t => {
     if ((t.transactionType||'').toUpperCase() !== 'BUY') return;
-    const d = new Date(t.date); d.setHours(0,0,0,0);
+    const d = window.kLocalDate(t.date); d.setHours(0,0,0,0);
     const daysAgo = (today - d) / (1000*60*60*24);
     if (daysAgo <= 30) {
       if (!recentBuys[t.symbol]) recentBuys[t.symbol] = [];
@@ -9580,7 +9613,7 @@ if (_origBuild) {
           while(toSell>0.0001 && lots[key].length>0){
             const lot=lots[key][0]; const used=Math.min(toSell,lot.shares);
             const isLong=(new Date()-new Date(lot.date))>365*24*60*60*1000;
-            realizedRows.push({symbol:t.symbol,account:t.accountType,gain:used*(pr-lot.price),isLong,year:new Date(t.date).getFullYear()});
+            realizedRows.push({symbol:t.symbol,account:t.accountType,gain:used*(pr-lot.price),isLong,year:window.kLocalDate(t.date).getFullYear()});
             lot.shares-=used; toSell-=used;
             if(lot.shares<0.0001) lots[key].shift();
           }
@@ -11333,7 +11366,7 @@ window.runTaxPlan = function() {
     lotsMap[k].push({ date: t.date, price: parseFloat(t.price)||0, rem: parseFloat(t.shares)||0 });
   });
   let stGain = 0, ltGain = 0;
-  txns.filter(t => t.type === 'SELL' && new Date(t.date).getFullYear() === year).forEach(sell => {
+  txns.filter(t => t.type === 'SELL' && window.kLocalDate(t.date).getFullYear() === year).forEach(sell => {
     const lots = (lotsMap[sell.symbol + '|' + sell.accountType + '|' + (sell.platform || '')] || []);
     let need = parseFloat(sell.shares)||0, cost = 0, oldestDate = null;
     for (const lot of lots) {
@@ -12836,6 +12869,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   var timer        = null;
   var setting      = false;
   var resetCode    = null;
+  var codeTries    = 0;
 
   var EJS_SVC  = 'service_9jnoib6';
   var EJS_TPL  = 'template_wbsgl1q';
@@ -12849,6 +12883,32 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   }
   function getPin() {
     return localStorage.getItem(PIN_KEY) || null;
+  }
+  // The PIN is kept as a salted PBKDF2 hash, "v1:salt:hash", never as the digits
+  var FAIL_KEY = 'al_fail', checking = false;
+  function hex(buf) { return Array.from(new Uint8Array(buf)).map(function(b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+  async function pinHash(pin, salt) {
+    var enc = new TextEncoder();
+    var k = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(salt), iterations: 600000 }, k, 256));
+  }
+  async function savePin(pin) {
+    var salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    localStorage.setItem(PIN_KEY, 'v1:' + salt + ':' + await pinHash(pin, salt));
+  }
+  async function pinMatches(pin) {
+    var v = getPin() || '';
+    if (v.indexOf('v1:') !== 0) return pin === v;
+    var p = v.split(':');
+    return await pinHash(pin, p[1]) === p[2];
+  }
+  // A PIN saved by an older version is converted once; the PIN itself doesn't change
+  if (/^\d{4}$/.test(getPin() || '')) savePin(getPin()).catch(function() {});
+  function fails() { try { return JSON.parse(localStorage.getItem(FAIL_KEY)) || { n: 0, until: 0 }; } catch (_) { return { n: 0, until: 0 }; } }
+  function waitSecs() { return Math.max(0, Math.ceil((fails().until - Date.now()) / 1000)); }
+  function addFail() {   // 5 wrong tries: wait 30s, then 1, 2, 4... up to 15 minutes
+    var n = fails().n + 1;
+    localStorage.setItem(FAIL_KEY, JSON.stringify({ n: n, until: n < 5 ? 0 : Date.now() + Math.min(900, 30 * Math.pow(2, n - 5)) * 1000 }));
   }
   function updateDots() {
     for (var i = 0; i < 4; i++) {
@@ -12897,25 +12957,31 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     clearTimeout(timer);
     if (isEnabled()) timer = setTimeout(lock, getTimeoutMs());
   }
-  window.alPress = function(num) {
-    if (entry.length >= 4) return;
+  window.alPress = async function(num) {
+    if (checking || entry.length >= 4) return;
+    var e = document.getElementById('alError');
+    var wait = setting ? 0 : waitSecs();
+    if (wait) { if (e) e.textContent = 'Too many wrong tries. Wait ' + (wait > 90 ? Math.ceil(wait / 60) + ' minutes.' : wait + ' seconds.'); return; }
     entry += String(num);
     updateDots();
-    var e = document.getElementById('alError');
     if (e) e.textContent = '';
-    if (entry.length === 4) {
-      if (setting) {
-        localStorage.setItem(PIN_KEY, entry);
-        setTimeout(unlock, 300);
-      } else if (entry === getPin()) {
-        setTimeout(unlock, 200);
-      } else {
-        if (e) e.textContent = 'Incorrect PIN. Try again.';
-        setTimeout(function() { entry = ''; updateDots(); }, 600);
+    if (entry.length < 4) return;
+    checking = true;
+    try {
+      if (setting) { await savePin(entry); localStorage.removeItem(FAIL_KEY); unlock(); }
+      else if (await pinMatches(entry)) { localStorage.removeItem(FAIL_KEY); unlock(); }
+      else {
+        addFail();
+        if (e) e.textContent = waitSecs() ? 'Too many wrong tries. Wait ' + waitSecs() + ' seconds.' : 'Incorrect PIN. Try again.';
+        await new Promise(function(r) { setTimeout(r, 600); });
+        entry = ''; updateDots();
       }
-    }
+    } catch (err) {
+      if (e) e.textContent = 'Could not check the PIN. Try again.';
+      entry = ''; updateDots();
+    } finally { checking = false; }
   };
-  window.alBackspace = function() { entry = entry.slice(0, -1); updateDots(); };
+  window.alBackspace = function() { if (checking) return; entry = entry.slice(0, -1); updateDots(); };
   window.alForgotPin = function() {
     var msg = document.getElementById('alResetMsg');
     var inp = document.getElementById('alResetCode');
@@ -12932,7 +12998,8 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
       resetCode = null;
       return;
     }
-    resetCode = String(Math.floor(100000 + Math.random() * 900000));
+    resetCode = String(100000 + crypto.getRandomValues(new Uint32Array(1))[0] % 900000);
+    codeTries = 0;
     try {
       if (typeof emailjs === 'undefined') throw new Error('EmailJS not loaded');
       emailjs.init(EJS_KEY);
@@ -12980,7 +13047,8 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
       if (e) e.textContent = '';
       updateDots();
     } else {
-      if (msg) msg.textContent = '❌ Incorrect code. Try again.';
+      if (++codeTries >= 5) resetCode = null;
+      if (msg) msg.textContent = resetCode ? '❌ Incorrect code. Try again.' : '⚠️ Too many wrong codes. Click "Forgot PIN?" for a new one.';
       if (inp) inp.value = '';
     }
   };
@@ -14698,7 +14766,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   var GROUPS = [
     { key:'plan',  short:'🎯 Planning', label:'🎯 Planning & Goals',     title:'Planning & Goals',     match:[/target\s*62/i,/withdrawal/i,/529/i,/goal/i,/what-?if/i,/paycheck/i,/hsa/i] },
     { key:'tax',   short:'🧾 Tax', label:'🧾 Tax & Optimization',   title:'Tax & Optimization',   match:[/tax optimizer/i,/tax planning/i,/roth/i,/rebalance/i,/(^|\s)tax\s*$/i,/tax summary/i] },
-    { key:'hist',  short:'📈 Analytics', label:'📈 Analytics & History',  title:'Analytics & History',  match:[/twr|mwr/i,/timeline/i,/calendar/i,/ex-?date/i] },
+    { key:'hist',  short:'📈 Analytics', label:'📈 Analytics & History',  title:'Analytics & History',  match:[/twr|mwr/i,/timeline/i,/calendar/i,/ex-?date/i,/concentration/i] },
     { key:'util',  short:'⚙️ Utilities', label:'⚙️ Utilities',            title:'Utilities',            match:[/compact/i,/backup/i,/csv/i,/telegram/i] }
   ];
   function labelOf(el) { return (el.textContent || '').replace(/\s+/g, ' ').trim(); }
@@ -14712,8 +14780,8 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   function fillMenu(menu, key, title) {
     var src = document.getElementById('_enhControlsInjected');
     menu.innerHTML = '<div class="k-tb-title">' + title + '</div>';
-    if (!src) return;
-    Array.prototype.forEach.call(src.children, function (orig) {
+    var items = (src ? Array.prototype.slice.call(src.children) : []).concat(Array.prototype.slice.call(document.querySelectorAll('.k-hdr-tools-menu .k-item')));
+    items.forEach(function (orig) {
       if (/^(SCRIPT|STYLE|TEMPLATE)$/.test(orig.tagName) || !labelOf(orig) || orig.style.display === 'none') return;
       if (groupOf(orig) !== key) return;
       var item = document.createElement('button');
@@ -14728,8 +14796,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     });
     // Data tools live at the very bottom of the page — offer them here too
     if (key === 'util') {
-      [['📥 Import Broker CSV', function () { window.openBrokerImport && window.openBrokerImport(); }],
-       ['💵 Sync cash with broker', function () { window.openCashSync && window.openCashSync(); }],
+      [['💵 Sync cash with broker', function () { window.openCashSync && window.openCashSync(); }],
        ['📤 Export Transactions (CSV)', function () { if (typeof exportCSV === 'function') exportCSV(); }],
        ['🗄️ Go to Data Transfer & Backup', function () { var d = document.getElementById('dataTransfer'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'start' }); }]
       ].forEach(function (x) {
@@ -15430,7 +15497,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
       ${rows || '<div style="font-size:0.85rem;color:var(--text-color-secondary);padding:6px 0;">No exchanges recorded yet.</div>'}
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-color);display:grid;gap:8px;">
         <label style="font-size:0.8rem;">Exchange date <input type="date" id="kAdjDate" value="2026-07-31" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border-color);background:transparent;color:var(--text-color);"></label>
-        <label style="font-size:0.8rem;">Gain moved ("Change in Market Value" — use − for a loss) <input type="text" inputmode="decimal" id="kAdjAmt" placeholder="179,919.42" value="${items.length ? '' : '179,919.42'}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border-color);background:transparent;color:var(--text-color);"></label>
+        <label style="font-size:0.8rem;">Gain moved ("Change in Market Value" — use − for a loss) <input type="text" inputmode="decimal" id="kAdjAmt" placeholder="e.g. 12,345.67" value="" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border-color);background:transparent;color:var(--text-color);"></label>
         <label style="font-size:0.8rem;">Note <input type="text" id="kAdjNote" value="${items.length ? '' : 'US Large Cap Equity → Equity Index Fund ($330,000)'}" style="width:100%;padding:8px;border-radius:8px;border:1px solid var(--border-color);background:transparent;color:var(--text-color);"></label>
         <button type="button" id="kAdjAdd" class="k-data-btn" style="background:#10b981;color:#fff;border-color:#10b981;">Add exchange</button>
       </div></div>`;
@@ -15438,7 +15505,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
     ov.querySelector('#kAdjAdd').onclick = async () => {
       const amt = parseFloat(String(ov.querySelector('#kAdjAmt').value).replace(/[$,\s]/g, ''));
       // a LOSS moved is entered as a negative number (e.g. -5000) — Fidelity then lowered the cost
-      if (!amt || isNaN(amt)) { alert('Enter the amount from the "Change in Market Value" row, e.g. 179919.42 (use a minus sign for a loss, e.g. -5000)'); return; }
+      if (!amt || isNaN(amt)) { alert('Enter the amount from the "Change in Market Value" row, e.g. 12345.67 (use a minus sign for a loss, e.g. -5000)'); return; }
       const pd = window.portfolioData; if (!pd) return;
       pd.costAdjustments = Array.isArray(pd.costAdjustments) ? pd.costAdjustments : [];
       pd.costAdjustments.push({ id: 'adj' + Date.now(), accountType: acct, amount: amt,
@@ -15903,7 +15970,7 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
   let before = null; const wids = () => [...document.querySelectorAll('[id$="Widget"],[id$="widget"]')].filter(w => w.offsetParent);
   function reveal() { setTimeout(() => { const w = wids().find(x => !before || !before.includes(x)); if (w) w.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); }, 250); }
   const run = t => { before = wids(); t.run(); };
-  const DEF = [/target 62/i, /snapshot/i, /import broker/i, /^.{0,4}timeline/i, /rebalance/i];
+  const DEF = [/target 62/i, /import broker/i, /^.{0,4}timeline/i, /rebalance/i];
   const pins = all => Array.isArray(P.pins) ? P.pins : DEF.map(r => (all.find(t => r.test(t.label)) || {}).key).filter(Boolean);
   function drawPins() {
     const bar = $('kToolbar'); if (!bar) return; let row = $('kPins'); if (!row) { row = document.createElement('div'); row.id = 'kPins'; bar.parentNode.insertBefore(row, bar.nextSibling); }
@@ -15964,16 +16031,24 @@ window.addEventListener('load', () => setTimeout(injectT62Button, 2600));
 //  TELEGRAM ALERT SYSTEM — 401k App (ES5 safe)
 // ═══════════════════════════════════════════════════
 (function() {
-var WORKER      = 'https://yahoo-proxy.giolamchieu1975.workers.dev/telegram';
 var COOLDOWN_MS = 86400000;
 var INTERVAL_MS = 300000;
 
-function sendTg(msg) {
-    return fetch(WORKER, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: msg })
-    }).catch(function(e) { console.warn('[TG401k]', e.message); });
+// Uses the bot saved in Telegram Setup, like backups do. The shared Worker rejects this app (401).
+// Resolves to true only when Telegram accepted the message.
+async function sendTg(msg) {
+    try {
+        var cfg = window.getTelegramConfig ? await window.getTelegramConfig() : null;
+        if (!cfg) { console.warn('[TG401k] Telegram is not set up'); return false; }
+        var r = await fetch('https://api.telegram.org/bot' + cfg.token + '/sendMessage', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: cfg.chatId, text: msg })
+        });
+        var j = await r.json();
+        if (!j.ok) console.warn('[TG401k]', j.description);
+        return !!j.ok;
+    } catch (e) { console.warn('[TG401k] could not reach Telegram'); return false; }
 }
 
 function getCd() {
@@ -16061,8 +16136,7 @@ async function checkPortfolioAlerts() {
                         'Daily P/L: ' + daySign + dayPct.toFixed(2) + '%\n' +
                         'Value: ' + fmt(totalValue) + '\n' +
                         'Change: ' + daySign + fmt(totalValue - prevClose) + '\n' +
-                        '401k App Alert');
-                    setCD(key);
+                        '401k App Alert').then(function(ok) { if (ok) setCD(key); });
                 }
             }
         });
@@ -16078,8 +16152,7 @@ async function checkPortfolioAlerts() {
                 sendTg('🏆 NEW ALL-TIME HIGH!\n' +
                     'Portfolio: ' + fmt(totalValue) + '\n' +
                     'Previous ATH: ' + fmt(ath) + '\n' +
-                    '401k App - Keep going!');
-                setCD(athKey);
+                    '401k App - Keep going!').then(function(ok) { if (ok) setCD(athKey); });
             }
         }
     }
@@ -16096,8 +16169,7 @@ async function checkPortfolioAlerts() {
                     'Portfolio: ' + fmt(totalValue) + '\n' +
                     'Year start: ' + fmt(ytdBase) + '\n' +
                     'YTD gain: +' + fmt(totalValue - ytdBase) + ' (+' + ytdPct.toFixed(2) + '%)\n' +
-                    '401k App Alert');
-                setCD(ytdKey);
+                    '401k App Alert').then(function(ok) { if (ok) setCD(ytdKey); });
             }
         }
     } else {
@@ -16128,9 +16200,9 @@ setInterval(runAlerts, INTERVAL_MS);
 window.addEventListener('load', function() { setTimeout(runAlerts, 6000); });
 
 window.testTelegramAlert = async function() {
-    await sendTg('Test from 401k App - ' +
+    var ok = await sendTg('Test from 401k App - ' +
         new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }) + ' PT');
-    alert('Sent! Check Telegram.');
+    alert(ok ? 'Sent! Check Telegram.' : 'Not sent. Open Telegram Setup and check your bot token and chat ID.');
 };
 
 console.log('[TG401k] Alert system loaded OK');
